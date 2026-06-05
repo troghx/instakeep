@@ -46,6 +46,14 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
+function staticEtag(fileStat) {
+  return `"${fileStat.size}-${Math.floor(fileStat.mtimeMs)}"`;
+}
+
+function staticCacheControl(ext) {
+  return ext === ".html" ? "no-cache" : "public, max-age=0, must-revalidate";
+}
+
 function corsHeaders() {
   return {
     "access-control-allow-origin": "*",
@@ -1326,10 +1334,30 @@ async function serveStatic(req, res, requestUrl) {
   }
 
   const ext = path.extname(filePath).toLowerCase();
+  const etag = staticEtag(fileStat);
+  const lastModified = fileStat.mtime.toUTCString();
+  const cacheControl = staticCacheControl(ext);
+  const ifModifiedSince = Date.parse(req.headers["if-modified-since"] || "");
+  const isFresh =
+    req.headers["if-none-match"] === etag ||
+    (Number.isFinite(ifModifiedSince) && ifModifiedSince >= Math.floor(fileStat.mtimeMs / 1000) * 1000);
+
+  if (isFresh) {
+    res.writeHead(304, {
+      "cache-control": cacheControl,
+      etag,
+      "last-modified": lastModified,
+    });
+    res.end();
+    return;
+  }
+
   res.writeHead(200, {
     "content-type": mimeTypes.get(ext) || "application/octet-stream",
     "content-length": fileStat.size,
-    "cache-control": "no-store",
+    "cache-control": cacheControl,
+    etag,
+    "last-modified": lastModified,
   });
   createReadStream(filePath).pipe(res);
 }

@@ -14,9 +14,9 @@
 [[headers]]
   for = "/app.js"
   [headers.values]
-    Cache-Control = "no-store"
+    Cache-Control = "public, max-age=0, must-revalidate"
 
 [[headers]]
   for = "/styles.css"
   [headers.values]
-    Cache-Control = "no-store"
+    Cache-Control = "public, max-age=0, must-revalidate"

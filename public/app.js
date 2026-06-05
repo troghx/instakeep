@@ -35,7 +35,8 @@ const elements = {
   galleryToolbar: document.querySelector("#gallery-toolbar"),
   galleryStats: document.querySelector("#gallery-stats"),
   galleryEmpty: document.querySelector("#gallery-empty"),
-  filterChips: document.querySelectorAll(".filter-chip"),
+  filterChips: document.querySelectorAll(".filter-chip[data-filter-group]"),
+  galleryModeChips: document.querySelectorAll("[data-gallery-mode]"),
   selectionSummary: document.querySelector("#selection-summary"),
   selectVisible: document.querySelector("#select-visible"),
   clearSelection: document.querySelector("#clear-selection"),
@@ -64,13 +65,17 @@ const GALLERY_EAGER_MEDIA_COUNT = 20;
 const GALLERY_CARD_CACHE_LIMIT = 900;
 
 let currentItems = [];
+let cleanGalleryItems = [];
+let completeGalleryItems = [];
 let lastGalleryReport = [];
 let galleryViewItems = [];
 let selectedItemKeys = new Set();
+let galleryMode = "clean";
 let galleryRenderRequest = 0;
 let galleryRenderVersion = 0;
 let galleryWindowSignature = "";
 let galleryControlsRequest = 0;
+let gallerySelectionRequest = 0;
 let lazyMediaObserver = null;
 let galleryCardCache = new Map();
 let galleryCardCacheVersion = 0;
@@ -1365,18 +1370,20 @@ function parseMediaDetailed(raw) {
   const profilePostCovers = captureItems.filter(
     (item) => item.shortcode && !structuredShortcodes.has(item.shortcode),
   );
+  const completeCandidateItems = [...structured, ...captureItems, ...domItems, ...regexItems];
   const candidateItems =
     activeShortcode && structured.length > 0
       ? structured
       : isProfileCapture && structured.length > 0
         ? [...structured, ...profilePostCovers]
         : [...structured, ...captureItems, ...domItems, ...regexItems];
+  const allItems = sortMediaItems(dedupeItems(completeCandidateItems));
   const deduped = dedupeItemsWithReport(candidateItems, reportRows);
   const withoutResourceNoise = filterCaptureResourceNoise(deduped, reportRows, captureContext);
   const filtered = filterItemsWithReport(withoutResourceNoise, reportRows);
   const items = sortMediaItems(filtered);
   lastGalleryReport = reportRows;
-  return { items, reportRows };
+  return { items, allItems, reportRows };
 }
 
 function parseMedia(raw) {
@@ -1433,14 +1440,15 @@ async function resolveAndMergePageMedia(raw, label = "galeria") {
     lastGalleryReport.push(reportRowForItem(item, "aceptada", "x status resuelto", lastGalleryReport.length + index));
   });
 
-  const before = currentItems.length;
-  currentItems = sortMediaItems(dedupeItemsWithReport([...currentItems, ...resolvedItems], lastGalleryReport));
-  const added = Math.max(0, currentItems.length - before);
-  renderGallery(currentItems);
+  const before = cleanGalleryItems.length;
+  setCleanGalleryItems(sortMediaItems(dedupeItemsWithReport([...cleanGalleryItems, ...resolvedItems], lastGalleryReport)));
+  setCompleteGalleryItems(sortMediaItems(dedupeItems([...completeGalleryItems, ...resolvedItems])));
+  const added = Math.max(0, cleanGalleryItems.length - before);
+  renderActiveGallery();
   setMessage(
-    `Galeria actualizada: ${currentItems.length} elemento(s) utiles${added ? `, +${added} por enlaces X` : ""}. Refinando dimensiones en segundo plano...`,
+    `Galeria actualizada: ${cleanGalleryItems.length} elemento(s) utiles${added ? `, +${added} por enlaces X` : ""}. Refinando dimensiones en segundo plano...`,
   );
-  void runGalleryAudit(currentItems, label);
+  void runGalleryAudit(cleanGalleryItems, label);
 }
 
 function formatBytes(value) {
@@ -1787,6 +1795,8 @@ async function mapWithConcurrency(items, limit, worker) {
 function probeImageDimensions(url) {
   return new Promise((resolve) => {
     const img = new Image();
+    img.decoding = "async";
+    if ("fetchPriority" in img) img.fetchPriority = "low";
     const timer = setTimeout(() => {
       img.onload = null;
       img.onerror = null;
@@ -2443,6 +2453,107 @@ function filteredGalleryItems() {
   return currentItems.filter(matchesGalleryFilters);
 }
 
+function completeGalleryExtraCount() {
+  return Math.max(0, completeGalleryItems.length - cleanGalleryItems.length);
+}
+
+function canUseCompleteGallery() {
+  return completeGalleryItems.length > 0 && (completeGalleryExtraCount() > 0 || cleanGalleryItems.length === 0);
+}
+
+function activeGalleryItems() {
+  return galleryMode === "complete" ? completeGalleryItems : cleanGalleryItems;
+}
+
+function setGallerySources(cleanItems, completeItems = cleanItems, preferredMode = "clean") {
+  cleanGalleryItems = Array.isArray(cleanItems) ? cleanItems : [];
+  completeGalleryItems = Array.isArray(completeItems) && completeItems.length > 0 ? completeItems : cleanGalleryItems;
+  galleryMode = preferredMode === "complete" && completeGalleryItems.length > 0 ? "complete" : "clean";
+  if (galleryMode === "clean" && cleanGalleryItems.length === 0 && completeGalleryItems.length > 0) {
+    galleryMode = "complete";
+  }
+  currentItems = activeGalleryItems();
+}
+
+function mergeGalleryItemsByKey(baseItems, updatedItems) {
+  const updates = new Map();
+  updatedItems.forEach((item) => updates.set(itemKey(item), item));
+  return baseItems.map((item) => updates.get(itemKey(item)) || item);
+}
+
+function setCleanGalleryItems(items) {
+  cleanGalleryItems = Array.isArray(items) ? items : [];
+  if (galleryMode === "clean") currentItems = cleanGalleryItems;
+}
+
+function setCompleteGalleryItems(items) {
+  completeGalleryItems = Array.isArray(items) ? items : [];
+  if (galleryMode === "complete") currentItems = completeGalleryItems;
+}
+
+function renderActiveGallery() {
+  renderGallery(activeGalleryItems());
+}
+
+function refreshRenderedSelection() {
+  elements.gallery.querySelectorAll(".media-card[data-item-key]").forEach((card) => {
+    const selected = selectedItemKeys.has(card.dataset.itemKey);
+    const select = card.querySelector(".media-select");
+    card.classList.toggle("is-selected", selected);
+    if (select) {
+      select.setAttribute("aria-label", selected ? "Quitar de seleccion" : "Seleccionar para ZIP");
+      select.setAttribute("aria-pressed", String(selected));
+    }
+  });
+  scheduleGalleryControlsUpdate();
+}
+
+function scheduleGallerySelectionRefresh() {
+  if (gallerySelectionRequest) return;
+  gallerySelectionRequest = requestAnimationFrame(() => {
+    gallerySelectionRequest = 0;
+    refreshRenderedSelection();
+  });
+}
+
+function updateGalleryModeButtons() {
+  const extraCount = completeGalleryExtraCount();
+  const completeAvailable = canUseCompleteGallery();
+  elements.galleryModeChips.forEach((chip) => {
+    const mode = chip.dataset.galleryMode || "clean";
+    const active = mode === galleryMode;
+    chip.classList.toggle("is-active", active);
+    chip.setAttribute("aria-pressed", String(active));
+    if (mode === "complete") {
+      chip.disabled = !completeAvailable;
+      chip.textContent = extraCount > 0 ? `Completa +${extraCount}` : "Completa";
+    }
+  });
+}
+
+function resetGalleryFilters() {
+  galleryFilters.type = "all";
+  galleryFilters.orientation = "all";
+  galleryFilters.quality = "all";
+}
+
+function setGalleryMode(mode) {
+  if (mode === "complete" && !canUseCompleteGallery()) return;
+  const nextMode = mode === "complete" ? "complete" : "clean";
+  if (galleryMode === nextMode) return;
+  galleryMode = nextMode;
+  if (galleryMode === "complete") resetGalleryFilters();
+  renderActiveGallery();
+  if (galleryMode === "complete") {
+    const extraCount = completeGalleryExtraCount();
+    setMessage(
+      `Vista completa activa: ${completeGalleryItems.length} elemento(s) capturados${extraCount ? `, incluyendo ${extraCount} filtrado(s)` : ""}.`,
+    );
+  } else {
+    setMessage(`Vista limpia activa: ${cleanGalleryItems.length} elemento(s) utiles.`);
+  }
+}
+
 function selectedItems() {
   return currentItems.filter((item) => selectedItemKeys.has(itemKey(item)));
 }
@@ -2483,6 +2594,10 @@ function galleryStatsText() {
     `${videos} videos`,
     `${unknown} sin medir`,
   ];
+  if (galleryMode === "complete") pieces.unshift("vista completa");
+  if (galleryMode === "complete" && completeGalleryExtraCount() > 0) {
+    pieces.push(`${completeGalleryExtraCount()} filtrados incluidos`);
+  }
   if (thumbnails) pieces.push(`${thumbnails} miniaturas filtradas`);
   if (resourceNoise) pieces.push(`${resourceNoise} recursos invisibles filtrados`);
   if (carouselGroups.size) pieces.push(`${carouselGroups.size} carrusel${carouselGroups.size === 1 ? "" : "es"} ligado${carouselGroups.size === 1 ? "" : "s"}`);
@@ -2527,13 +2642,18 @@ async function runGalleryAudit(items, label = "galeria") {
     });
 
     if (auditId !== activeAuditId) return;
-    currentItems = audit.items;
-    renderGallery(currentItems);
+    setCleanGalleryItems(audit.items);
+    setCompleteGalleryItems(mergeGalleryItemsByKey(completeGalleryItems, audit.items));
+    renderActiveGallery();
+    const cleanCount = cleanGalleryItems.length;
+    const displayedCount = currentItems.length;
     setMessage(
-      currentItems.length > 0
-        ? `${label === "capture" ? "Captura" : "Galeria manual"} lista: ${currentItems.length} elemento(s) utiles. ${auditSummaryText(audit)}.`
-        : `${label === "capture" ? "La captura" : "La galeria manual"} no trajo media util. ${auditSummaryText(audit)}.`,
-      currentItems.length === 0,
+      galleryMode === "complete"
+        ? `Vista completa lista: ${displayedCount} elemento(s) capturados. ${auditSummaryText(audit)}.`
+        : cleanCount > 0
+          ? `${label === "capture" ? "Captura" : "Galeria manual"} lista: ${cleanCount} elemento(s) utiles. ${auditSummaryText(audit)}.`
+          : `${label === "capture" ? "La captura" : "La galeria manual"} no trajo media util. ${auditSummaryText(audit)}.`,
+      cleanCount === 0 && displayedCount === 0,
     );
   } catch (error) {
     if (auditId !== activeAuditId) return;
@@ -2585,6 +2705,7 @@ function updateGalleryControls() {
       : "Descargar >500 ZIP";
   elements.downloadReport.disabled = currentItems.length === 0 && lastGalleryReport.length === 0;
   elements.galleryStats.textContent = currentItems.length ? galleryStatsText() : "";
+  updateGalleryModeButtons();
   updateFilterButtons();
 }
 
@@ -2703,10 +2824,6 @@ function attachLazyMedia(media, item, index) {
   }
 }
 
-function loadRenderedGalleryMedia(root = elements.gallery) {
-  root.querySelectorAll("img.is-lazy, video.is-lazy").forEach(loadLazyMedia);
-}
-
 function loadNearbyGalleryMedia() {
   const minY = -GALLERY_IMMEDIATE_LOAD_MARGIN;
   const maxY = window.innerHeight + GALLERY_IMMEDIATE_LOAD_MARGIN;
@@ -2773,7 +2890,7 @@ function createMediaCard(item, index) {
     } else {
       selectedItemKeys.add(key);
     }
-    renderGallery();
+    refreshRenderedSelection();
   });
   preview.append(select);
 
@@ -2971,9 +3088,9 @@ function renderGalleryWindow() {
     loadNearbyGalleryMedia();
     galleryActiveCardKeys = activeKeys;
   } else {
-    loadRenderedGalleryMedia(fragment);
     elements.gallery.replaceChildren(fragment);
     galleryActiveCardKeys = activeKeys;
+    loadNearbyGalleryMedia();
   }
   pruneGalleryCardCache(activeKeys);
 }
@@ -2997,8 +3114,16 @@ elements.filterChips.forEach((chip) => {
   chip.addEventListener("click", () => {
     const group = chip.dataset.filterGroup;
     if (!group) return;
-    galleryFilters[group] = chip.dataset.filterValue || "all";
+    const nextValue = chip.dataset.filterValue || "all";
+    if (galleryFilters[group] === nextValue) return;
+    galleryFilters[group] = nextValue;
     renderGallery();
+  });
+});
+
+elements.galleryModeChips.forEach((chip) => {
+  chip.addEventListener("click", () => {
+    setGalleryMode(chip.dataset.galleryMode || "clean");
   });
 });
 
@@ -3013,12 +3138,12 @@ elements.selectVisible.addEventListener("click", () => {
       selectedItemKeys.add(key);
     }
   });
-  renderGallery();
+  scheduleGallerySelectionRefresh();
 });
 
 elements.clearSelection.addEventListener("click", () => {
   selectedItemKeys.clear();
-  renderGallery();
+  scheduleGallerySelectionRefresh();
 });
 
 window.addEventListener(
@@ -3044,17 +3169,22 @@ elements.parseSource.addEventListener("click", async () => {
   activeAuditId += 1;
   activeResolveId += 1;
   await yieldToBrowser();
-  let parsed = parseMediaDetailed(raw).items;
+  const parsed = parseMediaDetailed(raw);
+  const items = parsed.items;
   selectedItemKeys.clear();
-  currentItems = parsed;
-  renderGallery(parsed);
-  if (parsed.length === 0) {
+  setGallerySources(items, parsed.allItems);
+  renderActiveGallery();
+  if (currentItems.length === 0) {
     setMessage("No encontre media util.", true);
     return;
   }
-  setMessage(`Galeria manual usable: ${parsed.length} elemento(s). Refinando dimensiones en segundo plano...`);
+  setMessage(
+    galleryMode === "complete"
+      ? `Galeria manual completa: ${currentItems.length} elemento(s) capturados.`
+      : `Galeria manual usable: ${items.length} elemento(s). Refinando dimensiones en segundo plano...`,
+  );
   void resolveAndMergePageMedia(raw, "source");
-  void runGalleryAudit(parsed, "source");
+  void runGalleryAudit(items, "source");
 });
 
 elements.loadCapture.addEventListener("click", async () => {
@@ -3079,16 +3209,21 @@ elements.loadCapture.addEventListener("click", async () => {
   activeAuditId += 1;
   activeResolveId += 1;
   await yieldToBrowser();
-  const items = parseMediaDetailed(capture.body).items;
-  logCaptureDebug("despues de parse", { items, reportRows: lastGalleryReport });
+  const parsed = parseMediaDetailed(capture.body);
+  const items = parsed.items;
+  logCaptureDebug("despues de parse", { items, allItems: parsed.allItems, reportRows: lastGalleryReport });
   selectedItemKeys.clear();
-  currentItems = items;
-  renderGallery(items);
-  if (items.length === 0) {
+  setGallerySources(items, parsed.allItems);
+  renderActiveGallery();
+  if (currentItems.length === 0) {
     setMessage("La captura no trajo media util.", true);
     return;
   }
-  setMessage(`Captura usable: ${items.length} elemento(s). Refinando dimensiones en segundo plano...`);
+  setMessage(
+    galleryMode === "complete"
+      ? `Captura completa: ${currentItems.length} elemento(s) capturados.`
+      : `Captura usable: ${items.length} elemento(s). Refinando dimensiones en segundo plano...`,
+  );
   void resolveAndMergePageMedia(capture.body, "capture");
   void runGalleryAudit(items, "capture").then(() => {
     logCaptureDebug("despues de audit", { items: currentItems, reportRows: lastGalleryReport });
@@ -3116,19 +3251,28 @@ elements.upgradeQuality.addEventListener("click", async () => {
   let completed = 0;
   let improved = 0;
   const failureSamples = new Set();
+  const qualitySourceItems = currentItems;
 
   try {
-    const results = await mapWithConcurrency(currentItems, 3, async (item, index) => {
+    const results = await mapWithConcurrency(qualitySourceItems, 3, async (item, index) => {
       const result = await improveItemQuality(item);
       completed += 1;
       if (result.improved) improved += 1;
       if (result.failureSummary && failureSamples.size < 3) failureSamples.add(result.failureSummary);
-      setMessage(`Buscando maxima calidad${isStaticPagesMode ? " en navegador" : ""}... ${completed}/${currentItems.length}`);
+      setMessage(`Buscando maxima calidad${isStaticPagesMode ? " en navegador" : ""}... ${completed}/${qualitySourceItems.length}`);
       return result.item;
     });
 
-    currentItems = sortMediaItems(filterSmallKnownItems(dedupeItems(results)));
-    renderGallery(currentItems);
+    const improvedItems = sortMediaItems(dedupeItems(results));
+    if (galleryMode === "complete") {
+      setCompleteGalleryItems(improvedItems);
+      setCleanGalleryItems(sortMediaItems(filterSmallKnownItems(improvedItems)));
+    } else {
+      const nextCleanItems = sortMediaItems(filterSmallKnownItems(improvedItems));
+      setCleanGalleryItems(nextCleanItems);
+      setCompleteGalleryItems(mergeGalleryItemsByKey(completeGalleryItems, nextCleanItems));
+    }
+    renderActiveGallery();
     const failureText = [...failureSamples].filter(Boolean).slice(0, 2).join(" / ");
     setMessage(
       improved > 0
@@ -3142,7 +3286,7 @@ elements.upgradeQuality.addEventListener("click", async () => {
     elements.parseSource.disabled = false;
     elements.clearAll.disabled = false;
     if (!isStaticPagesMode) elements.loadCapture.disabled = false;
-    renderGallery(currentItems);
+    renderActiveGallery();
   }
 });
 
@@ -3236,10 +3380,10 @@ elements.clearAll.addEventListener("click", () => {
   activeAuditId += 1;
   activeResolveId += 1;
   elements.sourceInput.value = "";
-  currentItems = [];
+  setGallerySources([], [], "clean");
   lastGalleryReport = [];
   selectedItemKeys.clear();
-  renderGallery([]);
+  renderActiveGallery();
   setMessage("");
   if (!isStaticPagesMode) {
     fetch("/api/capture", { method: "DELETE" }).catch(() => {});
