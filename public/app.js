@@ -3269,18 +3269,8 @@ function createMediaCard(item, index) {
     preview.append(thread);
   }
 
-  // Category badge for quick visual separation (Perfil, Carrusel, Highlights, etc.)
   const cat = item.category || inferCategory(item);
-  if (cat && cat !== "Otro") {
-    const badge = document.createElement("span");
-    badge.className = "media-category";
-    badge.textContent = cat;
-    badge.title = `Origen: ${cat}`;
-    node.dataset.category = cat;
-    preview.append(badge);
-  } else {
-    node.dataset.category = cat || "Otro";
-  }
+  node.dataset.category = cat || "Otro";
   node.setAttribute("aria-label", viewerCaptionFor(item, index, galleryViewItems.length));
   node.title = [
     viewerCaptionFor(item, index, galleryViewItems.length),

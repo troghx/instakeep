@@ -829,34 +829,6 @@ button:disabled {
   text-align: center;
 }
 
-.media-category {
-  position: absolute;
-  bottom: 6px;
-  right: 6px;
-  z-index: 4;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1;
-  padding: 1px 5px 2px;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.72);
-  color: #c9d0c8;
-  border: 1px solid rgba(255,255,255,0.08);
-  pointer-events: none;
-  white-space: nowrap;
-  max-width: 88px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  backdrop-filter: blur(4px);
-}
-
-.media-card[data-category="Perfil"] .media-category { background: rgba(57, 228, 157, 0.22); color: #a8f0cc; }
-.media-card[data-category="Carrusel"] .media-category { background: rgba(90, 170, 255, 0.22); color: #a8d4ff; }
-.media-card[data-category="Highlights"] .media-category { background: rgba(255, 195, 70, 0.22); color: #ffe4a3; }
-.media-card[data-category="Reels"] .media-category { background: rgba(175, 95, 255, 0.22); color: #e0b3ff; }
-.media-card[data-category="Stories"] .media-category { background: rgba(255, 110, 175, 0.22); color: #ffccdd; }
-.media-card[data-category="Etiquetados"] .media-category { background: rgba(120, 200, 180, 0.22); color: #b3e8dc; }
-
 .category-jump-highlight {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
