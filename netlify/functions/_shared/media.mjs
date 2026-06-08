@@ -675,6 +675,7 @@ export async function handleCaptureRequest(request) {
     body: String(payload.body || ""),
     title: parsedBody?.title || payload.title || "",
     resourceCount: Array.isArray(parsedBody?.resources) ? parsedBody.resources.length : 0,
+    performanceResourceCount: Array.isArray(parsedBody?.performanceResources) ? parsedBody.performanceResources.length : 0,
     elementCount: Array.isArray(parsedBody?.elements) ? parsedBody.elements.length : 0,
     mediaElementCount: Array.isArray(parsedBody?.mediaElements) ? parsedBody.mediaElements.length : 0,
     snapshots: Number(parsedBody?.snapshots || 0),

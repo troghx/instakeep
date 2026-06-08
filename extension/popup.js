@@ -47,6 +47,7 @@ function compactCaptureForCloud(result) {
     html: "",
     text: "",
     resources: Array.isArray(result.resources) ? result.resources.slice(0, 2500) : [],
+    performanceResources: Array.isArray(result.performanceResources) ? result.performanceResources.slice(0, 2500) : [],
     elements: Array.isArray(result.elements) ? result.elements.slice(0, 2500) : [],
     mediaElements: Array.isArray(result.mediaElements) ? result.mediaElements : [],
     structuredMedia: Array.isArray(result.structuredMedia) ? result.structuredMedia : [],
@@ -59,11 +60,16 @@ function captureBodyForEndpoint(result, endpointUrl) {
 
   let compact = compactCaptureForCloud(result);
   let body = JSON.stringify(compact);
-  while (new Blob([body]).size > 5_200_000 && compact.resources.length + compact.elements.length > 0) {
+  const compactArrayKeys = ["resources", "performanceResources", "elements", "mediaElements", "structuredMedia"];
+  while (new Blob([body]).size > 5_200_000) {
+    const largestKey = compactArrayKeys
+      .map((key) => ({ key, length: Array.isArray(compact[key]) ? compact[key].length : 0 }))
+      .sort((a, b) => b.length - a.length)[0];
+    if (!largestKey?.length) break;
+
     compact = {
       ...compact,
-      resources: compact.resources.slice(0, Math.floor(compact.resources.length / 2)),
-      elements: compact.elements.slice(0, Math.floor(compact.elements.length / 2)),
+      [largestKey.key]: compact[largestKey.key].slice(0, Math.floor(largestKey.length / 2)),
     };
     body = JSON.stringify(compact);
   }
@@ -93,6 +99,7 @@ async function collectCurrentPage(options = {}) {
   const maxResourceUrls = 60_000;
   const maxElementUrls = 60_000;
   const maxMediaElements = 30_000;
+  const maxPerformanceResources = 5_000;
   const maxDeepSteps = 500;
   const deepStepDelayMs = 260;
   const settleDelayMs = 520;
@@ -105,6 +112,7 @@ async function collectCurrentPage(options = {}) {
   const deep = Boolean(options.deep);
   const originalY = window.scrollY;
   const resourceSet = new Set();
+  const performanceResourceMap = new Map();
   const elementSet = new Set();
   const mediaElementMap = new Map();
   let resourceCursor = 0;
@@ -117,10 +125,14 @@ async function collectCurrentPage(options = {}) {
     "poster",
     "src",
     "srcset",
+    "data-srcset",
     "data-full-url",
     "data-href",
     "data-image",
+    "data-media-url",
     "data-original",
+    "data-original-src",
+    "data-playable-url",
     "data-src",
     "data-url",
     "data-video-url",
@@ -130,14 +142,19 @@ async function collectCurrentPage(options = {}) {
     "video",
     "source",
     "a[href]",
+    "link[href]",
     "meta[content]",
     "[poster]",
     "[src]",
     "[srcset]",
+    "[data-srcset]",
     "[data-full-url]",
     "[data-href]",
     "[data-image]",
+    "[data-media-url]",
     "[data-original]",
+    "[data-original-src]",
+    "[data-playable-url]",
     "[data-src]",
     "[data-url]",
     "[data-video-url]",
@@ -156,24 +173,56 @@ async function collectCurrentPage(options = {}) {
     }
   };
 
+  const resourcesFromSrcset = (value) =>
+    String(value || "")
+      .split(",")
+      .map((part) => part.trim().split(/\s+/)[0])
+      .filter((url) => /^https?:\/\//i.test(url))
+      .map((src) => ({ src }));
+
+  const rememberPerformanceResource = (entry) => {
+    if (performanceResourceMap.size >= maxPerformanceResources && !performanceResourceMap.has(entry?.name)) return;
+    if (!/^https?:\/\//i.test(entry?.name || "")) return;
+
+    performanceResourceMap.set(entry.name, {
+      url: entry.name,
+      initiatorType: entry.initiatorType || "",
+      transferSize: Number(entry.transferSize || 0),
+      encodedBodySize: Number(entry.encodedBodySize || 0),
+      decodedBodySize: Number(entry.decodedBodySize || 0),
+      duration: Number(entry.duration || 0),
+    });
+  };
+
+  const mediaVisualNode = (node) => {
+    if (node.tagName?.toLowerCase() !== "source") return node;
+    return node.closest?.("video") || node.closest?.("picture")?.querySelector?.("img") || node;
+  };
+
   const rememberMediaElement = (node, rawUrl) => {
     if (mediaElementMap.size >= maxMediaElements && !mediaElementMap.has(rawUrl)) return;
     if (!/^https?:\/\//i.test(rawUrl || "")) return;
 
+    const visualNode = mediaVisualNode(node);
     const postLink = node.closest?.('a[href*="/p/"], a[href*="/reel/"], a[href*="/tv/"]');
     const postHref = postLink?.getAttribute("href") || postLink?.href || "";
     const postShortcode = postHref.match(/\/(?:[^/]+\/)?(?:p|reel|tv)\/([A-Za-z0-9_-]+)/i)?.[1] || "";
+    const section = getInstagramSection();
     const next = {
       url: rawUrl,
       tag: node.tagName.toLowerCase(),
-      width: node.naturalWidth || node.videoWidth || node.width || 0,
-      height: node.naturalHeight || node.videoHeight || node.height || 0,
-      clientWidth: node.clientWidth || 0,
-      clientHeight: node.clientHeight || 0,
+      ownerTag: visualNode?.tagName?.toLowerCase?.() || "",
+      typeAttribute: node.getAttribute?.("type") || "",
+      width: visualNode?.naturalWidth || visualNode?.videoWidth || visualNode?.width || 0,
+      height: visualNode?.naturalHeight || visualNode?.videoHeight || visualNode?.height || 0,
+      clientWidth: visualNode?.clientWidth || 0,
+      clientHeight: visualNode?.clientHeight || 0,
       className: String(node.className || "").slice(0, 200),
       shortcode: postShortcode,
-      caption: postShortcode && node.tagName.toLowerCase() === "img" ? node.alt || "" : "",
+      caption: postShortcode && visualNode?.tagName?.toLowerCase?.() === "img" ? visualNode.alt || "" : "",
       postUrl: postShortcode ? new URL(postHref, location.href).toString() : "",
+      category: sectionToCategory(section),
+      section,
     };
     const previous = mediaElementMap.get(rawUrl);
     const previousPixels = (previous?.width || 0) * (previous?.height || 0);
@@ -185,20 +234,26 @@ async function collectCurrentPage(options = {}) {
     const entries = performance.getEntriesByType("resource");
     if (resourceCursor > entries.length) resourceCursor = 0;
     for (let index = resourceCursor; index < entries.length; index += 1) {
-      addUrl(resourceSet, entries[index].name);
+      const entry = entries[index];
+      addUrl(resourceSet, entry.name);
+      rememberPerformanceResource(entry);
     }
     resourceCursor = entries.length;
   };
 
   const collectMediaNodes = () => {
     document.querySelectorAll("img, video, source").forEach((node) => {
-      [node.currentSrc, node.src, node.poster].forEach((value) => {
+      [node.currentSrc, node.src, node.href, node.poster, node.getAttribute?.("poster")].forEach((value) => {
         addUrl(elementSet, value);
       });
       addUrlsFromText(elementSet, node.getAttribute?.("srcset"));
+      addUrlsFromText(elementSet, node.getAttribute?.("data-srcset"));
 
-      const url = node.currentSrc || node.src || node.poster || "";
-      rememberMediaElement(node, url);
+      const primaryUrl = node.currentSrc || node.src || node.poster || "";
+      rememberMediaElement(node, primaryUrl);
+      resourcesFromSrcset(node.getAttribute?.("srcset") || node.getAttribute?.("data-srcset") || "").forEach((resource) => {
+        rememberMediaElement(node, resource.src);
+      });
     });
   };
 
@@ -212,7 +267,11 @@ async function collectCurrentPage(options = {}) {
   };
 
   const collectStyleUrls = (fullScan = false) => {
-    const styledNodes = Array.from(document.querySelectorAll("[style]"));
+    const styledNodes = Array.from(
+      document.querySelectorAll(
+        '[style], [class*="image"], [class*="img"], [class*="photo"], [class*="media"], [class*="video"], [class*="thumb"], [class*="poster"]',
+      ),
+    );
     const limit = fullScan ? styledNodes.length : Math.min(styledNodes.length, styleCursor + 900);
     for (let index = fullScan ? 0 : styleCursor; index < limit; index += 1) {
       const style = getComputedStyle(styledNodes[index]);
@@ -237,6 +296,28 @@ async function collectCurrentPage(options = {}) {
   const instagramShortcodeFromLocation = () => {
     if (!/instagram\.com$/i.test(location.hostname) && !/\.instagram\.com$/i.test(location.hostname)) return "";
     return location.pathname.match(/\/(?:[^/]+\/)?(?:p|reel|tv)\/([A-Za-z0-9_-]+)/i)?.[1] || "";
+  };
+
+  const getInstagramSection = () => {
+    const p = location.pathname || "";
+    if (/\/highlights\//i.test(p)) return "highlight";
+    if (/\/stories\//i.test(p) && !/highlights/i.test(p)) return "story";
+    if (/\/reel\//i.test(p)) return "reel";
+    if (/\/tv\//i.test(p)) return "reel";
+    if (/\/tagged\//i.test(p)) return "tagged";
+    if (/^\/[A-Za-z0-9._]+\/?$/i.test(p) || /^\/[A-Za-z0-9._]+\/$/.test(p)) return "profile-grid";
+    if (/\/p\//i.test(p)) return "post";
+    return "other";
+  };
+
+  const sectionToCategory = (section) => {
+    if (section === "highlight") return "Highlights";
+    if (section === "story") return "Stories";
+    if (section === "reel") return "Reels";
+    if (section === "tagged") return "Etiquetados";
+    if (section === "profile-grid") return "Perfil";
+    if (section === "post") return "Publicación";
+    return "Otro";
   };
 
   const structuredCaption = (node) => {
@@ -402,6 +483,8 @@ async function collectCurrentPage(options = {}) {
 
       const key = resource.url;
       const previous = items.get(key);
+      const section = getInstagramSection();
+      const cat = context.category || sectionToCategory(section);
       const next = {
         url: resource.url,
         previewUrl: image?.url || resource.url,
@@ -412,6 +495,8 @@ async function collectCurrentPage(options = {}) {
         carouselIndex: context.carouselIndex || 0,
         carouselTotal: context.carouselTotal || 0,
         caption: context.caption || structuredCaption(node),
+        category: cat,
+        section,
       };
       const previousPixels = (previous?.width || 0) * (previous?.height || 0);
       const nextPixels = (next.width || 0) * (next.height || 0);
@@ -513,6 +598,10 @@ async function collectCurrentPage(options = {}) {
       completedSteps = step + 1;
       await nextFrame();
       await sleep(step % 8 === 7 ? settleDelayMs : deepStepDelayMs);
+      if (step % 3 === 2) {
+        await sleep(0);
+        collectNewResources();
+      }
 
       if (step % 5 === 4) {
         collectHeavy(step % 25 === 24);
@@ -537,15 +626,32 @@ async function collectCurrentPage(options = {}) {
   }
 
   const resources = [...resourceSet];
+  const performanceResources = [...performanceResourceMap.values()];
   const elements = [...elementSet];
   const mediaElements = [...mediaElementMap.values()];
   const structuredMedia = await collectInstagramStructuredMedia();
+  if (typeof console !== "undefined") {
+    const group = console.groupCollapsed || console.group;
+    if (group) group.call(console, "[Media Local Gallery] Captura de medios - resumen");
+    console.log({
+      mode: deep ? "deep-scroll" : "visible",
+      resources: resources.length,
+      performanceResources: performanceResources.length,
+      elements: elements.length,
+      mediaElements: mediaElements.length,
+      structuredMedia: structuredMedia.length,
+      scrollSteps: completedSteps,
+    });
+    console.log("performance sample", performanceResources.slice(0, 20));
+    if (console.groupEnd && group) console.groupEnd();
+  }
   return {
     url: location.href,
     title: document.title,
     html: (document.documentElement?.outerHTML || "").slice(0, 35_000_000),
     text: (document.body?.innerText || "").slice(0, 2_000_000),
     resources,
+    performanceResources,
     elements,
     mediaElements,
     structuredMedia,
@@ -553,6 +659,7 @@ async function collectCurrentPage(options = {}) {
     snapshots: deep ? completedSteps : 1,
     scrollSteps: completedSteps,
     resourceUrlCount: resources.length,
+    performanceResourceCount: performanceResources.length,
     elementUrlCount: elements.length,
     mediaElementCount: mediaElements.length,
     structuredMediaCount: structuredMedia.length,
@@ -604,7 +711,7 @@ async function sendCapture(deep) {
       throw new Error(payload.error || `HTTP ${response.status}`);
     }
 
-    statusNode.textContent = `Captura enviada a ${new URL(appUrl).hostname}: ${result.mediaElementCount} media visibles, ${result.structuredMediaCount || 0} de carrusel, ${result.resourceUrlCount + result.elementUrlCount} URLs unicas, ${result.snapshots} pasos de scroll.`;
+    statusNode.textContent = `Captura enviada a ${new URL(appUrl).hostname}: ${result.mediaElementCount} media visibles, ${result.structuredMediaCount || 0} de carrusel, ${result.resourceUrlCount + result.elementUrlCount} URLs unicas, ${result.performanceResourceCount || 0} recursos perf, ${result.snapshots} pasos de scroll.`;
   } catch (error) {
     statusNode.textContent = `No pude capturar: ${error.message}`;
   } finally {

@@ -54,6 +54,15 @@ const elements = {
   viewerZoomIn: document.querySelector("#viewer-zoom-in"),
   viewerOriginal: document.querySelector("#viewer-original"),
   viewerCopyUrl: document.querySelector("#viewer-copy-url"),
+  fileDropZone: document.querySelector("#file-drop-zone"),
+  chooseHtml: document.querySelector("#choose-html"),
+  chooseScreenshot: document.querySelector("#choose-screenshot"),
+  fileInputHtml: document.querySelector("#file-input-html"),
+  fileInputImage: document.querySelector("#file-input-image"),
+  categoryControl: document.querySelector("#category-control"),
+  categoryTrigger: document.querySelector("#category-trigger"),
+  categoryRail: document.querySelector("#category-rail"),
+  categoryPopover: document.querySelector("#category-popover"),
 };
 
 const GALLERY_VIRTUALIZE_AT = 360;
@@ -87,6 +96,7 @@ const galleryFilters = {
   type: "all",
   orientation: "all",
   quality: "all",
+  category: "all",
 };
 let viewerState = {
   item: null,
@@ -326,7 +336,7 @@ function isLikelySmallThumbnailUrl(value) {
 function inferMediaType(url) {
   if (VIDEO_EXTENSIONS.test(url)) return "video";
   if (IMAGE_EXTENSIONS.test(url)) return "image";
-  if (/video|\/v\/|\/o1\/|mime_type=video|mpegurl|m3u8/i.test(url)) return "video";
+  if (/video|\/v\/|\/o1\/|mime_type=video|content_type=video|video_id|vencode_tag|xpvds|dash|mpegurl|m3u8/i.test(url)) return "video";
   return "image";
 }
 
@@ -791,6 +801,7 @@ function collectStructuredMedia(root) {
         caption: textCaption(node),
         platform: platformFromUrl(resource.url),
         source: context.carouselIndex ? `carousel ${context.carouselIndex}` : "structured",
+        category: context.category || "",
       });
     }
 
@@ -828,6 +839,12 @@ function isLikelyMediaUrl(value) {
     const url = new URL(value);
     if (!["http:", "https:"].includes(url.protocol)) return false;
     const pathAndQuery = `${url.pathname}${url.search}`;
+    const mediaParamNames = ["format", "name", "stp", "ccb", "efg", "oh", "oe", "_nc_ht", "mime_type", "content_type", "video_id", "ig_cache_key"];
+    const hasMediaParamName = mediaParamNames.some((param) => url.searchParams.has(param));
+    const hasMediaParamValue = [...url.searchParams.entries()].some(([key, paramValue]) =>
+      /(?:image|img|photo|video|jpeg|jpg|png|webp|gif|mp4|m3u8)/i.test(`${key}=${paramValue}`),
+    );
+    const hasMediaPathSignal = /(?:^|[/?&._-])(?:image|img|photo|media|video|playback|reel|story|thumbnail|thumb)(?:[/?&._=-]|$)/i.test(pathAndQuery);
     if (hostMatches(url.hostname, "twimg.com")) {
       return isTwitterGalleryMediaUrl(url.toString());
     }
@@ -837,14 +854,62 @@ function isLikelyMediaUrl(value) {
     return (
       MEDIA_EXTENSIONS.test(pathAndQuery) ||
       (isKnownMediaHost(url.hostname) && !/\.(js|css|json|woff2?|map)(?:$|[?#])/i.test(pathAndQuery)) ||
-      url.searchParams.has("format") ||
-      url.searchParams.has("name") ||
-      url.searchParams.has("stp") ||
-      url.searchParams.has("ccb")
+      hasMediaParamName ||
+      hasMediaParamValue ||
+      hasMediaPathSignal
     );
   } catch {
     return false;
   }
+}
+
+function isStaticAssetUrl(value) {
+  try {
+    const url = new URL(value);
+    return /\.(?:js|css|json|woff2?|ttf|otf|map|wasm)(?:$|[?#])/i.test(`${url.pathname}${url.search}`);
+  } catch {
+    return true;
+  }
+}
+
+function isBrowserMediaInitiator(value) {
+  return /^(?:img|image|video|media|source)$/i.test(String(value || ""));
+}
+
+function mediaItemFromPerformanceResource(value) {
+  const rawUrl = normalizeUrl(value?.url || value?.name || "");
+  if (!rawUrl || isStaticAssetUrl(rawUrl)) return null;
+
+  const hasMediaInitiator = isBrowserMediaInitiator(value?.initiatorType);
+  const hasDirectMediaSignal =
+    MEDIA_EXTENSIONS.test(rawUrl) || /(?:mime_type|content_type)=(?:image|video)|(?:image|video)\/(?:jpeg|jpg|png|webp|gif|mp4|m3u8)/i.test(rawUrl);
+  if (!hasMediaInitiator && !hasDirectMediaSignal) return null;
+
+  const existing = mediaItemFromUrl(rawUrl, "performance-resource");
+  if (existing) {
+    return {
+      ...existing,
+      performanceInitiator: value?.initiatorType || "",
+      transferSize: Number(value?.transferSize || 0),
+      decodedBodySize: Number(value?.decodedBodySize || 0),
+    };
+  }
+
+  const type = /video|media/i.test(String(value?.initiatorType || "")) || inferMediaType(rawUrl) === "video" ? "video" : "image";
+  return {
+    url: rawUrl,
+    previewUrl: type === "video" ? "" : displayPreviewUrl(rawUrl),
+    type,
+    width: 0,
+    height: 0,
+    shortcode: "",
+    caption: "",
+    platform: platformFromUrl(rawUrl),
+    source: "performance-resource",
+    performanceInitiator: value?.initiatorType || "",
+    transferSize: Number(value?.transferSize || 0),
+    decodedBodySize: Number(value?.decodedBodySize || 0),
+  };
 }
 
 function decodeBase64UrlJson(value) {
@@ -923,6 +988,7 @@ function collectCaptureUrlContext(jsonRoots) {
       if (value && typeof value === "object") {
         [
           value.url,
+          value.name,
           value.currentSrc,
           value.src,
           value.poster,
@@ -940,6 +1006,11 @@ function collectCaptureUrlContext(jsonRoots) {
     if (Array.isArray(node.resources)) {
       context.hasCapture = true;
       addArrayUrls(context.resources, node.resources);
+    }
+
+    if (Array.isArray(node.performanceResources)) {
+      context.hasCapture = true;
+      addArrayUrls(context.resources, node.performanceResources);
     }
 
     if (Array.isArray(node.elements)) {
@@ -1041,6 +1112,7 @@ function mediaQualityRank(item) {
   if (/\/thumbs\//i.test(item.url)) score -= 1_000_000_000;
   if (item.source === "structured") score += 500_000;
   if (item.source === "img" || item.source === "srcset") score += 250_000;
+  if (item.source && item.source.includes("screenshot")) score += 180_000; // keep visible grid tiles from screenshots more visible
 
   return score;
 }
@@ -1194,6 +1266,7 @@ function mediaItemFromUrl(url, source, extra = {}) {
     carouselTotal: Number(extra.carouselTotal || 0),
     caption: extra.caption || "",
     platform: extra.platform || platformFromUrl(upgraded),
+    category: extra.category || "",
     source,
   };
 }
@@ -1212,6 +1285,27 @@ function platformFromUrl(value) {
   } catch {
     return "media";
   }
+}
+
+function inferCategory(item, captureUrl = "") {
+  if (item.category && typeof item.category === "string" && item.category.length > 1) {
+    return item.category;
+  }
+  const capture = captureUrl || "";
+  const url = (item.url || "") + " " + capture;
+  const src = (item.source || "").toLowerCase();
+  const short = item.shortcode || "";
+
+  if (/screenshot/.test(src)) return "Screenshot";
+  if (item.carouselIndex > 0 || /carrusel|carousel/.test(src)) return "Carrusel";
+  if (/\/stories\/highlights\/|highlight|destacad/i.test(url + src)) return "Highlights";
+  if (/\/reel\//i.test(capture) || /\/reel\//i.test(item.postUrl || "") || /reel/i.test(src)) return "Reels";
+  if (/\/stories\//i.test(capture) && !/highlight/i.test(capture)) return "Stories";
+  if (/\/tagged\//i.test(capture)) return "Etiquetados";
+  if (/\/p\//i.test(capture) || /\/p\//i.test(item.postUrl || "")) return "Publicación";
+  if (short) return "Publicación";
+  if (/^https?:\/\/(?:www\.)?instagram\.com\/[A-Za-z0-9._]+\/?$/i.test(capture)) return "Perfil";
+  return "Otro";
 }
 
 function extractDomMedia(value) {
@@ -1295,6 +1389,7 @@ function collectCapturedMediaElements(root) {
       height,
       shortcode: value?.shortcode,
       caption: value?.caption,
+      category: value?.category,
     });
     if (item) items.push(item);
   }
@@ -1305,6 +1400,30 @@ function collectCapturedMediaElements(root) {
 
     if (Array.isArray(node.mediaElements)) {
       node.mediaElements.forEach(addMediaElement);
+    }
+
+    Object.values(node).forEach((value) => {
+      if (value && typeof value === "object") walk(value);
+    });
+  }
+
+  walk(root);
+  return items;
+}
+
+function collectCapturedPerformanceResources(root) {
+  const items = [];
+  const seenObjects = new WeakSet();
+
+  function walk(node) {
+    if (!node || typeof node !== "object" || seenObjects.has(node)) return;
+    seenObjects.add(node);
+
+    if (Array.isArray(node.performanceResources)) {
+      node.performanceResources.forEach((value) => {
+        const item = mediaItemFromPerformanceResource(value);
+        if (item) items.push(item);
+      });
     }
 
     Object.values(node).forEach((value) => {
@@ -1329,6 +1448,7 @@ function collectCapturedStructuredMedia(root) {
       carouselIndex: value?.carouselIndex,
       carouselTotal: value?.carouselTotal,
       caption: value?.caption,
+      category: value?.category,
     });
     if (item) items.push(item);
   }
@@ -1350,6 +1470,141 @@ function collectCapturedStructuredMedia(root) {
   return items;
 }
 
+function loadImageFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("No se pudo cargar la imagen"));
+    };
+    img.src = url;
+  });
+}
+
+async function extractInstagramGridFromScreenshot(file) {
+  const img = await loadImageFromFile(file);
+  const w = img.width;
+  const h = img.height;
+
+  if (w < 200 || h < 200) {
+    // Tiny image, just return the whole thing as one item
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    c.getContext("2d").drawImage(img, 0, 0);
+    const dataUrl = c.toDataURL("image/jpeg", 0.9);
+    return [{
+      url: dataUrl,
+      previewUrl: dataUrl,
+      type: "image",
+      width: w,
+      height: h,
+      shortcode: "",
+      caption: "",
+      source: "screenshot",
+      platform: "instagram",
+    }];
+  }
+
+  // Heuristic: on full profile screenshots the grid usually starts after ~30-38% from top.
+  // We bias towards the lower portion. Also try a slightly lower start for safety.
+  const candidates = [0.30, 0.34, 0.38];
+  let bestTiles = [];
+  let bestScore = -1;
+
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+  for (const startFrac of candidates) {
+    const gridStartY = Math.floor(h * startFrac);
+    const usableH = h - gridStartY;
+    if (usableH < Math.min(180, h * 0.25)) continue;
+
+    // Most common desktop view: 3 columns
+    const cols = 3;
+    const cellW = Math.floor(w / cols);
+    const cellH = cellW; // posts are square
+
+    const rows = Math.max(1, Math.floor(usableH / cellH));
+    const tiles = [];
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const sx = c * cellW;
+        const sy = gridStartY + r * cellH;
+        if (sy + cellH * 0.6 > h) continue; // too close to bottom edge
+
+        canvas.width = cellW;
+        canvas.height = cellH;
+        ctx.clearRect(0, 0, cellW, cellH);
+        ctx.drawImage(img, sx, sy, cellW, cellH, 0, 0, cellW, cellH);
+
+        // Quick "has content" check via small sample variance
+        const sampleW = Math.min(28, cellW);
+        const sampleH = Math.min(28, cellH);
+        const data = ctx.getImageData(0, 0, sampleW, sampleH).data;
+        let sum = 0;
+        let sumSq = 0;
+        const n = data.length / 4;
+        for (let i = 0; i < data.length; i += 4) {
+          const lum = (data[i] + data[i + 1] + data[i + 2]) / 3;
+          sum += lum;
+          sumSq += lum * lum;
+        }
+        const mean = sum / n;
+        const variance = sumSq / n - mean * mean;
+
+        if (variance > 380) {
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+          tiles.push({
+            url: dataUrl,
+            previewUrl: dataUrl,
+            type: "image",
+            width: cellW,
+            height: cellH,
+            shortcode: "",
+            caption: "",
+            source: "screenshot-grid",
+            platform: "instagram",
+          });
+        }
+      }
+    }
+
+    // Score = number of tiles with some preference for starting lower (more conservative grid)
+    const score = tiles.length * 10 - (startFrac * 5);
+    if (score > bestScore && tiles.length > 0) {
+      bestScore = score;
+      bestTiles = tiles;
+    }
+  }
+
+  // Always include the full screenshot as first item (reference)
+  const fullC = document.createElement("canvas");
+  fullC.width = w;
+  fullC.height = h;
+  fullC.getContext("2d").drawImage(img, 0, 0);
+  const fullUrl = fullC.toDataURL("image/jpeg", 0.82);
+
+  const fullItem = {
+    url: fullUrl,
+    previewUrl: fullUrl,
+    type: "image",
+    width: w,
+    height: h,
+    shortcode: "",
+    caption: "",
+    source: "screenshot-full",
+    platform: "instagram",
+  };
+
+  return bestTiles.length > 0 ? [fullItem, ...bestTiles] : [fullItem];
+}
+
 function parseMediaDetailed(raw) {
   const jsonRoots = extractJsonFromHtml(raw);
   const nestedJsonRoots = extractNestedJsonDocuments(jsonRoots);
@@ -1358,6 +1613,7 @@ function parseMediaDetailed(raw) {
   const isProfileCapture = isInstagramProfileCapture(jsonRoots);
   const captureContext = collectCaptureUrlContext(jsonRoots);
   const captureItems = jsonRoots.flatMap(collectCapturedMediaElements);
+  const performanceItems = jsonRoots.flatMap(collectCapturedPerformanceResources);
   const captureStructured = jsonRoots.flatMap(collectCapturedStructuredMedia);
   const structured = filterStructuredMediaForActivePost(
     [...captureStructured, ...structuredRoots.flatMap(collectStructuredMedia)],
@@ -1370,18 +1626,23 @@ function parseMediaDetailed(raw) {
   const profilePostCovers = captureItems.filter(
     (item) => item.shortcode && !structuredShortcodes.has(item.shortcode),
   );
-  const completeCandidateItems = [...structured, ...captureItems, ...domItems, ...regexItems];
+  const completeCandidateItems = [...structured, ...captureItems, ...performanceItems, ...domItems, ...regexItems];
   const candidateItems =
     activeShortcode && structured.length > 0
       ? structured
       : isProfileCapture && structured.length > 0
         ? [...structured, ...profilePostCovers]
-        : [...structured, ...captureItems, ...domItems, ...regexItems];
+        : [...structured, ...captureItems, ...performanceItems, ...domItems, ...regexItems];
   const allItems = sortMediaItems(dedupeItems(completeCandidateItems));
   const deduped = dedupeItemsWithReport(candidateItems, reportRows);
   const withoutResourceNoise = filterCaptureResourceNoise(deduped, reportRows, captureContext);
   const filtered = filterItemsWithReport(withoutResourceNoise, reportRows);
   const items = sortMediaItems(filtered);
+  // enrich with category inference (uses capture context if available in roots)
+  const captureUrl = jsonRoots.find((r) => r && (r.url || r.href))?.url || jsonRoots.find((r) => r && r.canonicalUrl)?.canonicalUrl || "";
+  items.forEach((it) => {
+    if (!it.category) it.category = inferCategory(it, captureUrl);
+  });
   lastGalleryReport = reportRows;
   return { items, allItems, reportRows };
 }
@@ -1535,6 +1796,7 @@ function captureSummaryForDebug(capture) {
     bodyChars: String(capture.body || "").length,
     captureMode: parsed?.captureMode || "",
     resources: Number(capture.resourceCount || parsed?.resourceUrlCount || parsed?.resources?.length || 0),
+    performanceResources: Number(parsed?.performanceResourceCount || parsed?.performanceResources?.length || 0),
     elements: Number(capture.elementCount || parsed?.elementUrlCount || parsed?.elements?.length || 0),
     mediaElements: Number(capture.mediaElementCount || parsed?.mediaElementCount || parsed?.mediaElements?.length || 0),
     snapshots: Number(capture.snapshots || parsed?.snapshots || 0),
@@ -2436,6 +2698,7 @@ function itemStatusLabel(item) {
 
 function matchesGalleryFilters(item) {
   if (galleryFilters.type !== "all" && item.type !== galleryFilters.type) return false;
+  if (galleryFilters.category !== "all" && (item.category || inferCategory(item)) !== galleryFilters.category) return false;
 
   const orientation = itemOrientation(item);
   if (galleryFilters.orientation !== "all" && orientation !== galleryFilters.orientation) return false;
@@ -2466,6 +2729,7 @@ function activeGalleryItems() {
 }
 
 function setGallerySources(cleanItems, completeItems = cleanItems, preferredMode = "clean") {
+  resetGalleryFilters();
   cleanGalleryItems = Array.isArray(cleanItems) ? cleanItems : [];
   completeGalleryItems = Array.isArray(completeItems) && completeItems.length > 0 ? completeItems : cleanGalleryItems;
   galleryMode = preferredMode === "complete" && completeGalleryItems.length > 0 ? "complete" : "clean";
@@ -2535,6 +2799,7 @@ function resetGalleryFilters() {
   galleryFilters.type = "all";
   galleryFilters.orientation = "all";
   galleryFilters.quality = "all";
+  galleryFilters.category = "all";
 }
 
 function setGalleryMode(mode) {
@@ -2669,6 +2934,136 @@ function updateFilterButtons() {
   });
 }
 
+function getUniqueCategories(items = []) {
+  const set = new Set();
+  (items || []).forEach((i) => {
+    const c = i && i.category ? i.category : inferCategory(i);
+    if (c) set.add(c);
+  });
+  const order = ["Perfil", "Publicación", "Carrusel", "Highlights", "Stories", "Reels", "Etiquetados", "Screenshot", "Otro"];
+  return Array.from(set).sort((a, b) => {
+    const ai = order.indexOf(a);
+    const bi = order.indexOf(b);
+    if (ai !== -1 || bi !== -1) return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+    return a.localeCompare(b);
+  });
+}
+
+function normalizeCategoryFilterForItems(items = []) {
+  if (galleryFilters.category === "all") return;
+  if (!getUniqueCategories(items).includes(galleryFilters.category)) {
+    galleryFilters.category = "all";
+  }
+}
+
+function jumpToCategory(category) {
+  const list = galleryViewItems.length ? galleryViewItems : currentItems;
+  const idx = list.findIndex((it) => (it.category || "Otro") === category);
+  if (idx < 0) return;
+
+  const metrics = galleryGridMetrics(list.length);
+  const row = Math.floor(idx / metrics.columns);
+  const targetScroll = Math.max(0, row * metrics.rowHeight - 140);
+
+  elements.gallery.scrollTo({ top: targetScroll, behavior: "smooth" });
+  scheduleGalleryWindowRender();
+
+  setTimeout(() => {
+    const key = itemKey(list[idx]);
+    const card = elements.gallery.querySelector(`.media-card[data-item-key="${key}"]`);
+    if (card) {
+      card.scrollIntoView({ behavior: "smooth", block: "center" });
+      card.classList.add("category-jump-highlight");
+      setTimeout(() => card.classList.remove("category-jump-highlight"), 1300);
+    }
+  }, 180);
+}
+
+function populateCategorySelector() {
+  const ctrl = elements.categoryControl;
+  const rail = elements.categoryRail;
+  const pop = elements.categoryPopover;
+  if (!ctrl || !rail || !pop) return;
+
+  const cats = getUniqueCategories(currentItems);
+  rail.innerHTML = "";
+  pop.innerHTML = "";
+  pop.hidden = false;
+
+  if (cats.length <= 1) {
+    ctrl.hidden = true;
+    galleryFilters.category = "all";
+    return;
+  }
+  ctrl.hidden = false;
+  if (galleryFilters.category !== "all" && !cats.includes(galleryFilters.category)) {
+    galleryFilters.category = "all";
+  }
+
+  const allBtn = document.createElement("button");
+  allBtn.type = "button";
+  allBtn.className = galleryFilters.category === "all" ? "is-active" : "";
+  allBtn.setAttribute("aria-pressed", String(galleryFilters.category === "all"));
+  allBtn.innerHTML = `<span>Todas las secciones</span><span class="cat-count">${currentItems.length}</span>`;
+  allBtn.addEventListener("click", () => {
+    if (galleryFilters.category === "all") return;
+    galleryFilters.category = "all";
+    renderGallery();
+  });
+  pop.append(allBtn);
+
+  cats.forEach((cat) => {
+    const count = currentItems.filter((it) => (it.category || inferCategory(it)) === cat).length;
+    const mark = document.createElement("button");
+    mark.type = "button";
+    mark.className = `category-mark${galleryFilters.category === cat ? " is-active" : ""}`;
+    mark.title = `${cat} (${count})`;
+    mark.setAttribute("aria-label", `Mostrar ${cat}, ${count} elemento${count === 1 ? "" : "s"}`);
+    mark.setAttribute("aria-pressed", String(galleryFilters.category === cat));
+    mark.addEventListener("click", () => {
+      galleryFilters.category = galleryFilters.category === cat ? "all" : cat;
+      renderGallery();
+    });
+    rail.append(mark);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = galleryFilters.category === cat ? "is-active" : "";
+    btn.setAttribute("aria-pressed", String(galleryFilters.category === cat));
+    btn.innerHTML = `<span>${cat}</span><span class="cat-count">${count}</span>`;
+    btn.addEventListener("click", (ev) => {
+      ev.stopImmediatePropagation();
+      galleryFilters.category = galleryFilters.category === cat ? "all" : cat;
+      renderGallery();
+    });
+    pop.append(btn);
+  });
+}
+
+function setupCategoryRailDisclosure() {
+  const ctrl = elements.categoryControl;
+  if (!ctrl) return;
+
+  let closeTimer = 0;
+  const open = () => {
+    clearTimeout(closeTimer);
+    ctrl.classList.add("is-open");
+  };
+  const close = () => {
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(() => ctrl.classList.remove("is-open"), 120);
+  };
+
+  ctrl.addEventListener("mouseenter", open);
+  ctrl.addEventListener("mouseleave", close);
+  ctrl.addEventListener("focusin", open);
+  ctrl.addEventListener("focusout", () => {
+    closeTimer = setTimeout(() => {
+      if (!ctrl.contains(document.activeElement)) ctrl.classList.remove("is-open");
+    }, 120);
+  });
+}
+
 function updateGalleryControls() {
   const selected = selectedItems();
   const selectedVisible = visibleSelectedItems();
@@ -2680,6 +3075,10 @@ function updateGalleryControls() {
 
   elements.actionRow.hidden = !hasActionableOutput;
   elements.galleryToolbar.hidden = currentItems.length === 0;
+  if (elements.categoryControl) {
+    // populate will further decide based on variety of cats
+    elements.categoryControl.hidden = currentItems.length === 0;
+  }
   elements.galleryEmpty.hidden = currentItems.length === 0 || galleryViewItems.length > 0;
   elements.resultsCount.textContent = selected.length
     ? `${galleryViewItems.length} visibles · ${selected.length} seleccionados`
@@ -2707,6 +3106,7 @@ function updateGalleryControls() {
   elements.galleryStats.textContent = currentItems.length ? galleryStatsText() : "";
   updateGalleryModeButtons();
   updateFilterButtons();
+  populateCategorySelector();
 }
 
 function galleryGridMetrics(total) {
@@ -2867,6 +3267,19 @@ function createMediaCard(item, index) {
     node.dataset.carouselIndex = String(carouselIndexForItem(item));
     node.dataset.carouselTotal = String(carouselTotalForItem(item, galleryViewItems));
     preview.append(thread);
+  }
+
+  // Category badge for quick visual separation (Perfil, Carrusel, Highlights, etc.)
+  const cat = item.category || inferCategory(item);
+  if (cat && cat !== "Otro") {
+    const badge = document.createElement("span");
+    badge.className = "media-category";
+    badge.textContent = cat;
+    badge.title = `Origen: ${cat}`;
+    node.dataset.category = cat;
+    preview.append(badge);
+  } else {
+    node.dataset.category = cat || "Otro";
   }
   node.setAttribute("aria-label", viewerCaptionFor(item, index, galleryViewItems.length));
   node.title = [
@@ -3103,6 +3516,7 @@ function scheduleGalleryWindowRender() {
 function renderGallery(items = currentItems) {
   currentItems = items;
   syncSelectedItems();
+  normalizeCategoryFilterForItems(currentItems);
   galleryViewItems = filteredGalleryItems();
   galleryRenderVersion += 1;
   galleryWindowSignature = "";
@@ -3186,6 +3600,152 @@ elements.parseSource.addEventListener("click", async () => {
   void resolveAndMergePageMedia(raw, "source");
   void runGalleryAudit(items, "source");
 });
+
+// Bonus: allow dropping a file directly onto the textarea (HTML source or screenshot image)
+if (elements.sourceInput) {
+  elements.sourceInput.addEventListener("dragover", (e) => e.preventDefault());
+  elements.sourceInput.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    const f = e.dataTransfer?.files?.[0];
+    if (!f) return;
+    if (/\.(html?|htm)$/i.test(f.name) || /html|text/i.test(f.type || "")) {
+      const text = await f.text();
+      elements.sourceInput.value = text.slice(0, 2_000_000);
+      elements.parseSource.click();
+    } else if (/^image\//i.test(f.type || "") || /\.(png|jpe?g|webp)$/i.test(f.name)) {
+      await processImageFiles([f]);
+    }
+  });
+}
+
+function setMessageForSource(label, count) {
+  setMessage(
+    count > 0
+      ? `${label}: ${count} elemento(s).${label.includes("screenshot") ? " (miniaturas de la captura; para HD usa la extensión)" : ""}`
+      : "No encontré media útil en el archivo.",
+    count === 0,
+  );
+}
+
+async function processSourceText(raw, label = "manual") {
+  if (!raw || !raw.trim()) return;
+  setMessage("Procesando fuente...");
+  activeAuditId += 1;
+  activeResolveId += 1;
+  await yieldToBrowser();
+  const parsed = parseMediaDetailed(raw);
+  const items = parsed.items;
+  selectedItemKeys.clear();
+  setGallerySources(items, parsed.allItems);
+  renderActiveGallery();
+  if (currentItems.length === 0) {
+    setMessage("No encontré media útil.", true);
+    return;
+  }
+  setMessage(
+    galleryMode === "complete"
+      ? `${label}: ${currentItems.length} elemento(s).`
+      : `${label}: ${items.length} elemento(s). Refinando...`,
+  );
+  void resolveAndMergePageMedia(raw, label.toLowerCase());
+  void runGalleryAudit(items, label.toLowerCase());
+}
+
+async function processHtmlFile(file) {
+  try {
+    const text = await file.text();
+    await processSourceText(text, `Archivo ${file.name}`);
+  } catch (e) {
+    setMessage(`No pude leer el archivo HTML: ${e.message}`, true);
+  }
+}
+
+async function processImageFiles(files) {
+  if (!files || files.length === 0) return;
+  setMessage("Analizando captura(s) de pantalla...");
+  const allTiles = [];
+  for (const f of files) {
+    try {
+      const tiles = await extractInstagramGridFromScreenshot(f);
+      allTiles.push(...tiles);
+    } catch (e) {
+      setMessage(`Error con ${f.name}: ${e.message}`, true);
+    }
+  }
+  if (allTiles.length === 0) {
+    setMessage("No pude extraer fotos de la(s) imagen(es).", true);
+    return;
+  }
+  // Feed directly as gallery items (data: URLs)
+  selectedItemKeys.clear();
+  const items = allTiles.map((t) => ({ ...t, category: t.category || inferCategory(t, "screenshot") }));
+  // For screenshots we don't have "structured" vs clean the same way, use as-is
+  setGallerySources(items, items);
+  renderActiveGallery();
+  setMessageForSource("Captura de pantalla", currentItems.length);
+  // No X resolve or remote audit makes sense here; still allow local dimension probing on the data URLs
+  void runGalleryAudit(items, "screenshot");
+}
+
+function setupFileHandling() {
+  if (!elements.fileDropZone) return;
+
+  const zone = elements.fileDropZone;
+
+  function highlight(on) {
+    zone.classList.toggle("dragover", on);
+  }
+
+  zone.addEventListener("dragenter", (e) => { e.preventDefault(); highlight(true); });
+  zone.addEventListener("dragover", (e) => { e.preventDefault(); highlight(true); });
+  zone.addEventListener("dragleave", () => highlight(false));
+  zone.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    highlight(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length === 0) return;
+
+    const htmlFiles = files.filter((f) => /\.(html?|htm)$/i.test(f.name) || /html|text/i.test(f.type));
+    const imageFiles = files.filter((f) => /^image\//i.test(f.type) || /\.(png|jpe?g|webp|gif)$/i.test(f.name));
+
+    if (htmlFiles.length > 0) {
+      await processHtmlFile(htmlFiles[0]); // first html wins
+    } else if (imageFiles.length > 0) {
+      await processImageFiles(imageFiles);
+    } else {
+      setMessage("Tipo de archivo no soportado. Usa .html o imágenes.", true);
+    }
+  });
+
+  // Buttons
+  if (elements.chooseHtml && elements.fileInputHtml) {
+    elements.chooseHtml.addEventListener("click", () => elements.fileInputHtml.click());
+    elements.fileInputHtml.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      if (f) await processHtmlFile(f);
+      e.target.value = ""; // allow re-select same file
+    });
+  }
+
+  if (elements.chooseScreenshot && elements.fileInputImage) {
+    elements.chooseScreenshot.addEventListener("click", () => elements.fileInputImage.click());
+    elements.fileInputImage.addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (files.length) await processImageFiles(files);
+      e.target.value = "";
+    });
+  }
+
+  // Also allow clicking the whole zone to pick image (common case)
+  zone.addEventListener("click", (e) => {
+    // Avoid triggering when clicking the explicit buttons
+    if (e.target.closest("button")) return;
+    elements.fileInputImage?.click();
+  });
+}
+
+setupFileHandling();
+setupCategoryRailDisclosure();
 
 elements.loadCapture.addEventListener("click", async () => {
   if (needsLocalServer("Usar captura")) return;
@@ -3298,7 +3858,9 @@ elements.downloadLarge.addEventListener("click", async () => {
     return;
   }
 
-  if (isStaticPagesMode) {
+  const hasDataUrls = zipItems.some((it) => String(it.url || "").startsWith("data:"));
+  if (isStaticPagesMode || hasDataUrls) {
+    // data: items (from screenshots) or Pages mode → client-side sequential download (works for data: and public http)
     await downloadStaticItems(zipItems);
     return;
   }

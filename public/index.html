@@ -36,6 +36,20 @@
             placeholder="Pega aqui HTML/JSON/source si necesitas revisar algo sin usar la extension..."
           ></textarea>
           <button id="parse-source" type="button" class="secondary">Mostrar galeria manual</button>
+
+          <div class="file-drop-zone" id="file-drop-zone" title="Suelta archivos .html (código fuente de página) o capturas de pantalla de perfiles de Instagram">
+            <div class="file-drop-inner">
+              <strong>Arrastra aquí archivos</strong>
+              <span>.html (View Page Source o guardado completo) o capturas de pantalla (.png / .jpg)</span>
+            </div>
+            <div class="file-drop-actions">
+              <button id="choose-html" type="button" class="tertiary small">Elegir .html / fuente</button>
+              <button id="choose-screenshot" type="button" class="tertiary small">Elegir captura de pantalla</button>
+            </div>
+            <input id="file-input-html" type="file" accept=".html,.htm,text/html,application/xhtml+xml" hidden />
+            <input id="file-input-image" type="file" accept="image/*" hidden multiple />
+          </div>
+          <p class="file-drop-hint">Screenshots: extraemos la grilla aproximada de posts (miniaturas visibles en tu captura). <strong>Para fotos originales en alta calidad y videos usa siempre la extensión + "Captura profunda".</strong> Instagram no expone los archivos reales en una imagen estática.</p>
         </details>
 
         <div class="action-row" hidden>
@@ -90,6 +104,17 @@
             <button id="select-visible" type="button" class="tertiary">Seleccionar visibles</button>
             <button id="clear-selection" type="button" class="tertiary" disabled>Quitar seleccion</button>
           </div>
+
+          <div class="category-control" id="category-control" title="Secciones detectadas" hidden>
+            <span class="category-trigger" id="category-trigger">Secciones</span>
+            <div class="category-rail" id="category-rail" role="group" aria-label="Selector rapido de secciones">
+              <!-- populated by JS with ChatGPT-style section marks -->
+            </div>
+            <div class="category-popover" id="category-popover" role="group" aria-label="Filtrar por seccion detectada">
+              <!-- populated by JS with section labels -->
+            </div>
+          </div>
+
           <p class="gallery-stats" id="gallery-stats"></p>
         </div>
 
