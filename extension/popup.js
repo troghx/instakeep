@@ -103,6 +103,7 @@ async function collectCurrentPage(options = {}) {
   const maxDeepSteps = 500;
   const deepStepDelayMs = 260;
   const settleDelayMs = 520;
+  const previewMaxDimension = 720;
   try {
     performance.setResourceTimingBufferSize?.(120_000);
   } catch {
@@ -343,6 +344,33 @@ async function collectCurrentPage(options = {}) {
       .sort((a, b) => b.bitrate - a.bitrate || b.width * b.height - a.width * a.height)[0];
   };
 
+  const structuredPreviewScore = (item) => {
+    const width = Number(item?.width || 0);
+    const height = Number(item?.height || 0);
+    const maxDimension = Math.max(width, height);
+    const pixels = width * height;
+    if (!maxDimension) return 0;
+    if (maxDimension <= previewMaxDimension && maxDimension >= 480) {
+      return 3_000_000 - Math.abs(previewMaxDimension - maxDimension) + pixels / 1_000_000;
+    }
+    if (maxDimension < 480) return 2_000_000 + maxDimension + pixels / 1_000_000;
+    return 1_000_000 - (maxDimension - previewMaxDimension) + pixels / 1_000_000;
+  };
+
+  const bestStructuredPreviewResource = (resources, mediaType = "") => {
+    if (!Array.isArray(resources)) return null;
+    return resources
+      .map((item) => ({
+        url: item?.url || item?.src || "",
+        width: Number(item?.width || item?.config_width || 0),
+        height: Number(item?.height || item?.config_height || 0),
+        bitrate: Number(item?.bitrate || 0),
+      }))
+      .filter((item) => /^https?:\/\//i.test(item.url))
+      .filter((item) => !mediaType || (mediaType === "video" ? /\.(m3u8?|m4v|mov|mp4|webm)(?:$|[?#])/i.test(item.url) || /video/i.test(item.url) : !/\.mp4|video/i.test(item.url)))
+      .sort((a, b) => structuredPreviewScore(b) - structuredPreviewScore(a) || a.width * a.height - b.width * b.height)[0];
+  };
+
   const postShortcodeFromUrl = (value) => {
     try {
       const url = new URL(value, location.href);
@@ -474,6 +502,13 @@ async function collectCurrentPage(options = {}) {
         bestStructuredResource(node?.display_url ? [{ url: node.display_url, ...node.dimensions }] : [], "image") ||
         bestStructuredResource(node?.display_uri ? [{ url: node.display_uri }] : [], "image") ||
         bestStructuredResource(node?.thumbnail_url ? [{ url: node.thumbnail_url }] : [], "image");
+      const preview =
+        bestStructuredPreviewResource(node?.display_resources, "image") ||
+        bestStructuredPreviewResource(node?.image_versions2?.candidates, "image") ||
+        bestStructuredPreviewResource(node?.images, "image") ||
+        bestStructuredPreviewResource(node?.display_url ? [{ url: node.display_url, ...node.dimensions }] : [], "image") ||
+        bestStructuredPreviewResource(node?.display_uri ? [{ url: node.display_uri }] : [], "image") ||
+        bestStructuredPreviewResource(node?.thumbnail_url ? [{ url: node.thumbnail_url }] : [], "image");
       const video =
         bestStructuredResource(node?.video_versions, "video") ||
         bestStructuredResource(node?.video_url ? [{ url: node.video_url }] : [], "video");
@@ -487,7 +522,7 @@ async function collectCurrentPage(options = {}) {
       const cat = context.category || sectionToCategory(section);
       const next = {
         url: resource.url,
-        previewUrl: image?.url || resource.url,
+        previewUrl: preview?.url || image?.url || resource.url,
         type: isVideo ? "video" : "image",
         width: resource.width || node?.dimensions?.width || node?.original_width || 0,
         height: resource.height || node?.dimensions?.height || node?.original_height || 0,

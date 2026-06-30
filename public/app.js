@@ -1,6 +1,6 @@
-const MEDIA_EXTENSIONS = /\.(avif|gif|jpe?g|m3u8?|m4v|mov|mp4|png|webm|webp)(?:$|[?#])/i;
+const MEDIA_EXTENSIONS = /\.(avif|gif|hei[cf]|jpe?g|m3u8?|m4v|mov|mp4|png|webm|webp)(?:$|[?#])/i;
 const VIDEO_EXTENSIONS = /\.(m3u8?|m4v|mov|mp4|webm)(?:$|[?#])/i;
-const IMAGE_EXTENSIONS = /\.(avif|gif|jpe?g|png|webp)(?:$|[?#])/i;
+const IMAGE_EXTENSIONS = /\.(avif|gif|hei[cf]|jpe?g|png|webp)(?:$|[?#])/i;
 const KNOWN_MEDIA_HOSTS = [
   "cdninstagram.com",
   "fbcdn.net",
@@ -65,13 +65,14 @@ const elements = {
   categoryPopover: document.querySelector("#category-popover"),
 };
 
-const GALLERY_VIRTUALIZE_AT = 360;
-const GALLERY_OVERSCAN_ROWS = 5;
-const GALLERY_WINDOW_ROW_STEP = 4;
-const GALLERY_LAZY_ROOT_MARGIN = "650px 0px";
-const GALLERY_IMMEDIATE_LOAD_MARGIN = 420;
-const GALLERY_EAGER_MEDIA_COUNT = 20;
-const GALLERY_CARD_CACHE_LIMIT = 900;
+const GALLERY_VIRTUALIZE_AT = 96;
+const GALLERY_OVERSCAN_ROWS = 3;
+const GALLERY_WINDOW_ROW_STEP = 2;
+const GALLERY_LAZY_ROOT_MARGIN = "300px 0px";
+const GALLERY_IMMEDIATE_LOAD_MARGIN = 220;
+const GALLERY_EAGER_MEDIA_COUNT = 10;
+const GALLERY_CARD_CACHE_LIMIT = 420;
+const PREVIEW_MAX_DIMENSION = 720;
 
 let currentItems = [];
 let cleanGalleryItems = [];
@@ -92,6 +93,7 @@ let galleryActiveCardKeys = new Set();
 let activeAuditId = 0;
 let activeResolveId = 0;
 const loadedGalleryMediaSources = new Set();
+const failedGalleryMediaSources = new Set();
 const galleryFilters = {
   type: "all",
   orientation: "all",
@@ -225,6 +227,54 @@ function normalizeTwitterMediaUrl(value, preferredName = "orig") {
   }
 }
 
+function normalizeInstagramPreviewUrl(value) {
+  const normalized = normalizeUrl(value);
+  if (!normalized) return "";
+
+  try {
+    const url = new URL(normalized);
+    if (
+      inferMediaType(url.toString()) !== "image" ||
+      (!hostMatches(url.hostname, "cdninstagram.com") && !hostMatches(url.hostname, "fbcdn.net"))
+    ) {
+      return normalized;
+    }
+
+    let changed = false;
+    const previewSize = `${PREVIEW_MAX_DIMENSION}x${PREVIEW_MAX_DIMENSION}`;
+    const sizeToken = /(^|[/_-])([sp])(\d{3,5})x(\d{3,5})(?=[/_-]|$)/gi;
+    url.pathname = url.pathname.replace(sizeToken, (match, prefix, type, width, height) => {
+      if (Math.max(Number(width), Number(height)) <= PREVIEW_MAX_DIMENSION) return match;
+      changed = true;
+      return `${prefix}${type}${previewSize}`;
+    });
+
+    const stp = url.searchParams.get("stp");
+    if (stp) {
+      const nextStp = stp.replace(/(^|_)([sp])(\d{3,5})x(\d{3,5})(?=_|$)/gi, (match, prefix, type, width, height) => {
+        if (Math.max(Number(width), Number(height)) <= PREVIEW_MAX_DIMENSION) return match;
+        return `${prefix}${type}${previewSize}`;
+      });
+      if (nextStp !== stp) {
+        url.searchParams.set("stp", nextStp);
+        changed = true;
+      }
+    }
+
+    ["w", "width", "h", "height"].forEach((param) => {
+      const value = Number(url.searchParams.get(param) || 0);
+      if (value > PREVIEW_MAX_DIMENSION) {
+        url.searchParams.set(param, String(PREVIEW_MAX_DIMENSION));
+        changed = true;
+      }
+    });
+
+    return changed ? url.toString() : normalized;
+  } catch {
+    return normalized;
+  }
+}
+
 function displayPreviewUrl(value) {
   const normalized = normalizeUrl(value);
   if (!normalized) return "";
@@ -234,6 +284,8 @@ function displayPreviewUrl(value) {
     if (url.hostname.toLowerCase() === "pbs.twimg.com" && /^\/media\//i.test(url.pathname)) {
       return normalizeTwitterMediaUrl(url.toString(), "small");
     }
+    const instagramPreview = normalizeInstagramPreviewUrl(url.toString());
+    if (instagramPreview !== normalized) return instagramPreview;
   } catch {
     // Keep the original URL below.
   }
@@ -267,6 +319,15 @@ function hostMatches(hostname, root) {
 
 function isKnownMediaHost(hostname) {
   return KNOWN_MEDIA_HOSTS.some((root) => hostMatches(hostname, root)) || isOnlyFansMediaHost(hostname);
+}
+
+function isInstagramCdnUrl(value) {
+  try {
+    const url = new URL(value);
+    return hostMatches(url.hostname, "cdninstagram.com") || hostMatches(url.hostname, "fbcdn.net");
+  } catch {
+    return false;
+  }
 }
 
 function isOnlyFansMediaHost(hostname) {
@@ -665,6 +726,35 @@ function bestResource(resources, mediaType = "") {
     .sort((a, b) => b.width * b.height - a.width * a.height)[0];
 }
 
+function previewResourceScore(item) {
+  const width = Number(item?.width || 0);
+  const height = Number(item?.height || 0);
+  const maxDimension = Math.max(width, height);
+  const pixels = width * height;
+  if (!maxDimension) return 0;
+  if (maxDimension <= PREVIEW_MAX_DIMENSION && maxDimension >= 480) {
+    return 3_000_000 - Math.abs(PREVIEW_MAX_DIMENSION - maxDimension) + pixels / 1_000_000;
+  }
+  if (maxDimension < 480) return 2_000_000 + maxDimension + pixels / 1_000_000;
+  return 1_000_000 - (maxDimension - PREVIEW_MAX_DIMENSION) + pixels / 1_000_000;
+}
+
+function bestPreviewResource(resources, mediaType = "") {
+  if (!Array.isArray(resources) || resources.length === 0) return null;
+  return resources
+    .filter((item) => item && (item.src || item.url))
+    .map((item) => ({
+      url: normalizeUrl(item.src || item.url),
+      width: Number(item.config_width || item.width || 0),
+      height: Number(item.config_height || item.height || 0),
+      bitrate: Number(item.bitrate || 0),
+      contentType: item.content_type || item.mime_type || "",
+    }))
+    .filter((item) => item.url && isLikelyMediaUrl(item.url))
+    .filter((item) => !mediaType || inferMediaType(item.url) === mediaType)
+    .sort((a, b) => previewResourceScore(b) - previewResourceScore(a) || a.width * a.height - b.width * b.height)[0];
+}
+
 function bestVideoVariant(resources) {
   if (!Array.isArray(resources) || resources.length === 0) return null;
   return resources
@@ -759,6 +849,28 @@ function collectStructuredMedia(root) {
         "thumbnail_url",
       ]), "image") ||
       bestResource(resourcesFromSrcset(node.srcset || node.srcSet), "image");
+    const previewResource =
+      bestPreviewResource(node.display_resources, "image") ||
+      bestPreviewResource(node.image_versions2?.candidates, "image") ||
+      bestPreviewResource(node.images, "image") ||
+      bestPreviewResource(node.thumbnails, "image") ||
+      bestPreviewResource(node.square_crop_url ? [{ src: node.square_crop_url }] : [], "image") ||
+      bestPreviewResource(node.thumbnail_url ? [{ src: node.thumbnail_url }] : [], "image") ||
+      bestPreviewResource(node.display_url ? [{ src: node.display_url, ...node.dimensions }] : [], "image") ||
+      bestPreviewResource(node.media_url ? [{ src: node.media_url }] : [], "image") ||
+      bestPreviewResource(resourcesFromFields(node, [
+        "fullImageUrl",
+        "image",
+        "imageUrl",
+        "image_url",
+        "media_url_https",
+        "og:image",
+        "preview_image_url",
+        "secure_url",
+        "thumbnailUrl",
+        "thumbnail_url",
+      ]), "image") ||
+      bestPreviewResource(resourcesFromSrcset(node.srcset || node.srcSet), "image");
     const videoResource =
       bestVideoVariant(node.video_info?.variants) ||
       bestVideoVariant(node.variants) ||
@@ -785,14 +897,15 @@ function collectStructuredMedia(root) {
 
     if (imageResource || videoResource) {
       const isVideo = Boolean(node.is_video || node.video_url || node.video_versions);
-      const resource = isVideo && videoResource ? videoResource : imageResource || videoResource;
-      const thumb = imageResource?.url || resource.url;
+      const hasPlayableVideo = Boolean(isVideo && videoResource);
+      const resource = hasPlayableVideo ? videoResource : imageResource || videoResource;
+      const thumb = previewResource?.url || imageResource?.url || resource.url;
       const mediaUrl = canonicalMediaUrl(resource.url) || resource.url;
       const dimensions = dimensionsFromUrl(mediaUrl);
       items.push({
         url: mediaUrl,
         previewUrl: displayPreviewUrl(thumb),
-        type: isVideo ? "video" : "image",
+        type: hasPlayableVideo ? "video" : inferMediaType(mediaUrl),
         width: resource.width || node.dimensions?.width || node.original_width || dimensions.width || 0,
         height: resource.height || node.dimensions?.height || node.original_height || dimensions.height || 0,
         shortcode: node.shortcode || node.code || context.parentShortcode || "",
@@ -1252,12 +1365,10 @@ function mediaItemFromUrl(url, source, extra = {}) {
   const upgraded = canonicalMediaUrl(url);
   if (!upgraded || !isLikelyMediaUrl(upgraded)) return null;
   const dimensions = dimensionsFromUrl(upgraded);
+  const previewUrl = extra.previewUrl ? displayPreviewUrl(extra.previewUrl) : displayPreviewUrl(upgraded);
   return {
     url: upgraded,
-    previewUrl:
-      inferMediaType(upgraded) === "video" && extra.previewUrl
-        ? displayPreviewUrl(extra.previewUrl)
-        : displayPreviewUrl(upgraded),
+    previewUrl,
     type: inferMediaType(upgraded),
     width: Number(extra.width || dimensions.width || 0),
     height: Number(extra.height || dimensions.height || 0),
@@ -3209,11 +3320,20 @@ function attachLazyMedia(media, item, index) {
   if (!src) return;
 
   media.dataset.src = src;
+  if (item.type === "image" && item.url && item.url !== src) {
+    media.dataset.fallbackSrc = item.url;
+  } else {
+    delete media.dataset.fallbackSrc;
+  }
+  delete media.dataset.triedFallback;
   const poster = mediaPosterForItem(item);
   if (poster) media.dataset.poster = poster;
   const alreadyLoaded = loadedGalleryMediaSources.has(src);
-  media.classList.toggle("is-lazy", !alreadyLoaded);
+  const alreadyFailed = failedGalleryMediaSources.has(src);
+  if (alreadyFailed) item.loadError = true;
+  media.classList.toggle("is-lazy", !alreadyLoaded && !alreadyFailed);
   media.classList.toggle("is-loaded", alreadyLoaded);
+  if (alreadyFailed) return;
 
   const eager = index < GALLERY_EAGER_MEDIA_COUNT;
   const observer = ensureLazyMediaObserver();
@@ -3317,6 +3437,22 @@ function createMediaCard(item, index) {
   }
 
   media.addEventListener("error", () => {
+    const fallbackSrc = media.dataset.fallbackSrc || "";
+    const failedSrc = media.currentSrc || media.src || media.dataset.src || mediaSourceForItem(item);
+    if (failedSrc) failedGalleryMediaSources.add(failedSrc);
+    if (
+      item.type === "image" &&
+      fallbackSrc &&
+      !isInstagramCdnUrl(fallbackSrc) &&
+      !failedGalleryMediaSources.has(fallbackSrc) &&
+      media.dataset.triedFallback !== "true" &&
+      media.getAttribute("src") !== fallbackSrc
+    ) {
+      media.dataset.triedFallback = "true";
+      media.src = fallbackSrc;
+      return;
+    }
+
     item.loadError = true;
     node.classList.add("is-error");
     status.textContent = itemStatusLabel(item);
@@ -3324,7 +3460,8 @@ function createMediaCard(item, index) {
   });
   media.addEventListener("load", () => {
     item.loadError = false;
-    loadedGalleryMediaSources.add(mediaSourceForItem(item));
+    failedGalleryMediaSources.delete(media.currentSrc || media.src || mediaSourceForItem(item));
+    loadedGalleryMediaSources.add(media.currentSrc || media.src || mediaSourceForItem(item));
     media.classList.add("is-loaded");
     if (item.type === "image" && media.naturalWidth && media.naturalHeight && (!item.width || !item.height)) {
       item.width = media.naturalWidth;
@@ -3339,7 +3476,8 @@ function createMediaCard(item, index) {
   media.addEventListener("loadedmetadata", () => {
     if (item.type !== "video") return;
     item.loadError = false;
-    loadedGalleryMediaSources.add(mediaSourceForItem(item));
+    failedGalleryMediaSources.delete(media.currentSrc || media.src || mediaSourceForItem(item));
+    loadedGalleryMediaSources.add(media.currentSrc || media.src || mediaSourceForItem(item));
     media.classList.add("is-loaded");
     if (media.videoWidth && media.videoHeight && (!item.width || !item.height)) {
       item.width = media.videoWidth;
@@ -3351,6 +3489,8 @@ function createMediaCard(item, index) {
   });
   preview.append(media);
   attachLazyMedia(media, item, index);
+  node.classList.toggle("is-error", Boolean(item.loadError));
+  status.textContent = itemStatusLabel(item);
 
   error.className = "media-error";
   error.hidden = !item.loadError;
@@ -3366,6 +3506,8 @@ function createMediaCard(item, index) {
     const src = mediaSourceForItem(item);
     lazyMediaObserver?.unobserve(media);
     media.removeAttribute("src");
+    failedGalleryMediaSources.delete(src);
+    delete media.dataset.triedFallback;
     media.classList.remove("is-loaded");
     if (item.type === "video") media.load();
     requestAnimationFrame(() => {
