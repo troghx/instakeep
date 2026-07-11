@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import path from "node:path";
@@ -14,6 +14,22 @@ const mediaRequestHeaders = {
 const captureLimitBytes = 5.5 * 1024 * 1024;
 const zipRequestLimitBytes = 5 * 1024 * 1024;
 const maxZipItems = 300;
+// SHA-256 of the private capture key. The raw key never enters Git; rotate by replacing this hash and redeploying.
+const captureAccessKeySha256 = "a176fb9887b87e4de29af521d4568d6fa32a16c39218b485903584de25a5cd4e";
+
+export function isCaptureAuthorized(request, configuredKey = process.env.CAPTURE_ACCESS_KEY || "", configuredHash = captureAccessKeySha256) {
+  const suppliedKeyBuffer = Buffer.from(String(request.headers.get("x-instakeep-key") || ""));
+  if (suppliedKeyBuffer.length === 0) return false;
+
+  const configuredKeyBuffer = Buffer.from(String(configuredKey));
+  if (configuredKeyBuffer.length > 0 && configuredKeyBuffer.length === suppliedKeyBuffer.length) {
+    return timingSafeEqual(configuredKeyBuffer, suppliedKeyBuffer);
+  }
+
+  const suppliedHash = createHash("sha256").update(suppliedKeyBuffer).digest();
+  const configuredHashBuffer = Buffer.from(String(configuredHash), "hex");
+  return configuredHashBuffer.length === suppliedHash.length && timingSafeEqual(configuredHashBuffer, suppliedHash);
+}
 
 export function corsHeaders(extra = {}) {
   return {
@@ -630,14 +646,7 @@ function normalizeZipItems(payload) {
 
 export async function handleCaptureRequest(request) {
   if (request.method === "OPTIONS") return optionsResponse();
-  const configuredKey = String(process.env.CAPTURE_ACCESS_KEY || "");
-  const suppliedKey = String(request.headers.get("x-instakeep-key") || "");
-  const configuredKeyBuffer = Buffer.from(configuredKey);
-  const suppliedKeyBuffer = Buffer.from(suppliedKey);
-  const authorized = configuredKeyBuffer.length > 0 && configuredKeyBuffer.length === suppliedKeyBuffer.length &&
-    timingSafeEqual(configuredKeyBuffer, suppliedKeyBuffer);
-  if (!configuredKey) return jsonResponse(503, { ok: false, error: "Capture access is not configured" });
-  if (!authorized) return jsonResponse(401, { ok: false, error: "Capture access denied" });
+  if (!isCaptureAuthorized(request)) return jsonResponse(401, { ok: false, error: "Capture access denied" });
   const store = captureStore();
 
   if (request.method === "GET") {
