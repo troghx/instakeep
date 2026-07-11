@@ -15,6 +15,19 @@ export function mediaIdentity(value) {
     const url = new URL(normalized);
     const cacheKey = url.searchParams.get("ig_cache_key");
     if (cacheKey) return `instagram:${cacheKey}`;
+    const encodedMetadata = url.searchParams.get("efg");
+    if (encodedMetadata) {
+      try {
+        let base64 = encodedMetadata;
+        for (let index = 0; index < 2 && /%[0-9a-f]{2}/i.test(base64); index += 1) base64 = decodeURIComponent(base64);
+        base64 = base64.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(base64.length / 4) * 4, "=");
+        const metadata = JSON.parse(atob(base64));
+        const assetId = metadata.xpv_asset_id || metadata.asset_id || metadata.video_id;
+        if (assetId) return `instagram-video:${assetId}`;
+      } catch {
+        // Keep URL identity when Instagram metadata is malformed or absent.
+      }
+    }
     url.searchParams.delete("bytestart");
     url.searchParams.delete("byteend");
     return url.toString();

@@ -800,6 +800,15 @@ function resourcesFromSrcset(value) {
 function collectStructuredMedia(root) {
   const items = [];
   const seenObjects = new WeakSet();
+  const variantContainerKeys = new Set([
+    "display_resources",
+    "image_versions2",
+    "images",
+    "thumbnails",
+    "variants",
+    "video_info",
+    "video_versions",
+  ]);
 
   function addFromNode(node, context = {}) {
     if (!node || typeof node !== "object") return;
@@ -916,7 +925,8 @@ function collectStructuredMedia(root) {
       });
     }
 
-    Object.values(node).forEach((value) => {
+    Object.entries(node).forEach(([key, value]) => {
+      if (variantContainerKeys.has(key)) return;
       if (value && typeof value === "object") addFromNode(value, context);
     });
   }
@@ -1191,7 +1201,12 @@ function dedupeItems(items) {
     const previous = byKey.get(key);
     if (!previous) return void byKey.set(key, item);
     const preferred = preferMediaItem(previous, item);
-    byKey.set(key, { ...previous, ...preferred, caption: preferred.caption || previous.caption || "" });
+    byKey.set(key, {
+      ...previous,
+      ...preferred,
+      previewUrl: imagePreviewUrl(preferred.previewUrl) || imagePreviewUrl(previous.previewUrl) || "",
+      caption: preferred.caption || previous.caption || "",
+    });
   });
   return [...byKey.values()];
 }
@@ -1207,7 +1222,12 @@ function dedupeItemsWithReport(items, rows) {
       const resultIndex = indexes.get(key);
       const previous = result[resultIndex];
       const preferred = preferMediaItem(previous, item);
-      result[resultIndex] = { ...previous, ...preferred, caption: preferred.caption || previous.caption || "" };
+      result[resultIndex] = {
+        ...previous,
+        ...preferred,
+        previewUrl: imagePreviewUrl(preferred.previewUrl) || imagePreviewUrl(previous.previewUrl) || "",
+        caption: preferred.caption || previous.caption || "",
+      };
       return;
     }
 
@@ -3254,7 +3274,11 @@ function mediaSourceForItem(item) {
 }
 
 function mediaPosterForItem(item) {
-  return item.type === "video" && item.previewUrl && item.previewUrl !== item.url ? item.previewUrl : "";
+  return item.type === "video" ? imagePreviewUrl(item.previewUrl) : "";
+}
+
+function imagePreviewUrl(value) {
+  return value && inferMediaType(value) === "image" ? value : "";
 }
 
 function ensureLazyMediaObserver() {
@@ -3437,7 +3461,7 @@ function createMediaCard(item, index) {
     media.controls = false;
     media.muted = true;
     media.playsInline = true;
-    media.preload = "metadata";
+    media.preload = mediaPosterForItem(item) ? "metadata" : "auto";
   } else {
     media = document.createElement("img");
     media.alt = item.caption || viewerCaptionFor(item, index, galleryViewItems.length);
@@ -3495,6 +3519,18 @@ function createMediaCard(item, index) {
       dimensionProbeCache.set(item.url, { width: item.width, height: item.height, ok: true, error: "" });
       status.textContent = itemStatusLabel(item);
       scheduleGalleryControlsUpdate();
+    }
+  });
+  media.addEventListener("loadeddata", () => {
+    if (item.type !== "video" || mediaPosterForItem(item) || media.currentTime > 0) return;
+    const previewTime = Number.isFinite(media.duration) && media.duration > 0
+      ? Math.min(0.1, media.duration / 20)
+      : 0.05;
+    try {
+      media.currentTime = previewTime;
+      media.pause();
+    } catch {
+      // Some remote streams do not allow seeking before enough data is buffered.
     }
   });
   preview.append(media);

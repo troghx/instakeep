@@ -10,6 +10,11 @@ test("parseSrcset keeps width descriptors", () => {
 test("Instagram variants share an identity", () => {
   assert.equal(mediaIdentity("https://a.fbcdn.net/x?ig_cache_key=ABC&stp=s640"), mediaIdentity("https://b.fbcdn.net/y?stp=s1440&ig_cache_key=ABC"));
 });
+test("Instagram video encodes share an identity by asset metadata", () => {
+  const metadata = Buffer.from(JSON.stringify({ xpv_asset_id: 123456, vencode_tag: "variant-a" })).toString("base64");
+  const otherMetadata = Buffer.from(JSON.stringify({ xpv_asset_id: 123456, vencode_tag: "variant-b" })).toString("base64");
+  assert.equal(mediaIdentity(`https://video.fbcdn.net/a.mp4?efg=${encodeURIComponent(metadata)}`), mediaIdentity(`https://video.fbcdn.net/b.mp4?efg=${encodeURIComponent(otherMetadata)}`));
+});
 test("larger media wins", () => assert.equal(preferMediaItem({ width: 640, height: 640 }, { width: 1440, height: 1440 }).width, 1440));
 test("resolution outranks byte size", () => {
   const small = { probe: { width: 640, height: 640, contentLength: 20_000_000 }, candidate: {}, index: 0 };
