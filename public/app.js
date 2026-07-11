@@ -1,4 +1,11 @@
-import { mediaIdentity, parseSrcset, preferMediaItem, qualityResultScore } from "./media-utils.js";
+import {
+  instagramMediaMetadata,
+  instagramTrackType,
+  mediaIdentity,
+  parseSrcset,
+  preferMediaItem,
+  qualityResultScore,
+} from "./media-utils.js";
 
 const MEDIA_EXTENSIONS = /\.(avif|gif|hei[cf]|jpe?g|m3u8?|m4v|mov|mp4|png|webm|webp)(?:$|[?#])/i;
 const VIDEO_EXTENSIONS = /\.(m3u8?|m4v|mov|mp4|webm)(?:$|[?#])/i;
@@ -1045,12 +1052,31 @@ function decodeBase64UrlJson(value) {
 }
 
 function instagramVideoMetadata(value) {
-  try {
-    const url = new URL(value);
-    return decodeBase64UrlJson(url.searchParams.get("efg"));
-  } catch {
-    return null;
-  }
+  return instagramMediaMetadata(value);
+}
+
+function instagramAudioTrackMap(items) {
+  const tracks = new Map();
+  items.forEach((item) => {
+    if (item?.type !== "video" || instagramTrackType(item.url) !== "audio") return;
+    const key = mediaIdentity(item.url);
+    if (key) tracks.set(key, item.url);
+  });
+  return tracks;
+}
+
+function attachInstagramAudioTracks(items, tracks) {
+  return items.flatMap((item) => {
+    if (item?.type !== "video") return [item];
+    if (instagramTrackType(item.url) === "audio") return [];
+    const tag = String(instagramVideoMetadata(item.url)?.vencode_tag || "");
+    const audioUrl = /xpvds/i.test(tag) ? tracks.get(mediaIdentity(item.url)) || "" : "";
+    return [{ ...item, audioUrl: audioUrl || item.audioUrl || "" }];
+  });
+}
+
+function filterInstagramAudioTrackItems(items) {
+  return items.filter((item) => item?.type !== "video" || instagramTrackType(item.url) !== "audio");
 }
 
 function isInstagramBackgroundVideoResource(value) {
@@ -1761,15 +1787,18 @@ function parseMediaDetailed(raw) {
   const profilePostCovers = captureItems.filter(
     (item) => item.shortcode && !structuredShortcodes.has(item.shortcode),
   );
-  const completeCandidateItems = [...structured, ...captureItems, ...performanceItems, ...domItems, ...regexItems];
-  const candidateItems =
+  const completeRawItems = [...structured, ...captureItems, ...performanceItems, ...domItems, ...regexItems];
+  const audioTracks = instagramAudioTrackMap(completeRawItems);
+  const completeCandidateItems = filterInstagramAudioTrackItems(completeRawItems);
+  const candidateRawItems =
     activeShortcode && structured.length > 0
       ? structured
       : isProfileCapture && structured.length > 0
         ? [...structured, ...profilePostCovers]
         : [...structured, ...captureItems, ...performanceItems, ...domItems, ...regexItems];
-  const allItems = sortMediaItems(dedupeItems(completeCandidateItems));
-  const deduped = dedupeItemsWithReport(candidateItems, reportRows);
+  const candidateItems = filterInstagramAudioTrackItems(candidateRawItems);
+  const allItems = sortMediaItems(attachInstagramAudioTracks(dedupeItems(completeCandidateItems), audioTracks));
+  const deduped = attachInstagramAudioTracks(dedupeItemsWithReport(candidateItems, reportRows), audioTracks);
   const withoutResourceNoise = filterCaptureResourceNoise(deduped, reportRows, captureContext);
   const filtered = filterItemsWithReport(withoutResourceNoise, reportRows);
   const items = sortMediaItems(filtered);
@@ -2678,6 +2707,30 @@ function openMediaViewer(item, index, items = currentItems) {
     media.controls = true;
     media.autoplay = true;
     media.playsInline = true;
+    if (item.audioUrl) {
+      const audio = document.createElement("audio");
+      audio.src = item.audioUrl;
+      audio.preload = "auto";
+      audio.hidden = true;
+      const syncAudio = () => {
+        if (Math.abs(audio.currentTime - media.currentTime) > 0.2) audio.currentTime = media.currentTime;
+      };
+      media.addEventListener("play", () => {
+        syncAudio();
+        audio.volume = media.volume;
+        audio.muted = media.muted;
+        void audio.play().catch(() => {});
+      });
+      media.addEventListener("pause", () => audio.pause());
+      media.addEventListener("seeking", syncAudio);
+      media.addEventListener("timeupdate", syncAudio);
+      media.addEventListener("volumechange", () => {
+        audio.volume = media.volume;
+        audio.muted = media.muted;
+      });
+      media.addEventListener("ended", () => audio.pause());
+      frame.append(audio);
+    }
   } else {
     media.alt = item.caption || viewerCaptionFor(item, index);
     media.decoding = "async";
