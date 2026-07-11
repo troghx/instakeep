@@ -26,7 +26,6 @@ const elements = {
   sourceInput: document.querySelector("#source-input"),
   parseSource: document.querySelector("#parse-source"),
   loadCapture: document.querySelector("#load-capture"),
-  captureKey: document.querySelector("#capture-key"),
   upgradeQuality: document.querySelector("#upgrade-quality"),
   downloadLarge: document.querySelector("#download-large"),
   downloadReport: document.querySelector("#download-report"),
@@ -125,13 +124,6 @@ const isLocalServerMode = ["localhost", "127.0.0.1", "::1"].includes(window.loca
 const isGitHubPagesMode = window.location.hostname.endsWith(".github.io");
 const hasServerApi = isLocalServerMode || (!isGitHubPagesMode && /^https?:$/.test(window.location.protocol));
 const isStaticPagesMode = !hasServerApi;
-if (elements.captureKey && isLocalServerMode) elements.captureKey.hidden = true;
-
-function captureHeaders() {
-  const key = elements.captureKey?.value.trim() || "";
-  return key ? { "x-instakeep-key": key } : {};
-}
-
 function setMessage(text, isError = false) {
   elements.message.textContent = text;
   elements.message.classList.toggle("error", isError);
@@ -3907,7 +3899,7 @@ elements.loadCapture.addEventListener("click", async () => {
 
   let capture;
   try {
-    const response = await fetch("/api/capture", { cache: "no-store", headers: captureHeaders() });
+    const response = await fetch("/api/capture", { cache: "no-store" });
     capture = await response.json();
     if (!response.ok) throw new Error(capture.error || `HTTP ${response.status}`);
   } catch (error) {
@@ -4105,7 +4097,7 @@ elements.clearAll.addEventListener("click", () => {
   renderActiveGallery();
   setMessage("");
   if (!isStaticPagesMode) {
-    fetch("/api/capture", { method: "DELETE", headers: captureHeaders() }).catch(() => {});
+    fetch("/api/capture", { method: "DELETE" }).catch(() => {});
   }
 });
 
