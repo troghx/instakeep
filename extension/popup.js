@@ -2,6 +2,7 @@ const statusNode = document.querySelector("#status");
 const captureButton = document.querySelector("#capture");
 const deepCaptureButton = document.querySelector("#deep-capture");
 const appUrlInput = document.querySelector("#app-url");
+const captureKeyInput = document.querySelector("#capture-key");
 const openAppLink = document.querySelector("#open-app");
 const defaultAppUrl = "https://instakeep-troghx.netlify.app";
 
@@ -22,6 +23,11 @@ async function loadAppUrl() {
   } catch {
     return defaultAppUrl;
   }
+}
+
+async function loadCaptureKey() {
+  const stored = await chrome.storage.local.get({ captureKey: "" });
+  return String(stored.captureKey || "");
 }
 
 async function saveAppUrl(value) {
@@ -83,6 +89,8 @@ loadAppUrl().then((appUrl) => {
   if (appUrlInput) appUrlInput.value = appUrl;
   if (openAppLink) openAppLink.href = appUrl;
 });
+loadCaptureKey().then((key) => { if (captureKeyInput) captureKeyInput.value = key; });
+captureKeyInput?.addEventListener("change", () => chrome.storage.local.set({ captureKey: captureKeyInput.value.trim() }));
 
 appUrlInput?.addEventListener("change", async () => {
   try {
@@ -730,10 +738,12 @@ async function sendCapture(deep) {
 
     const appUrl = await saveAppUrl(appUrlInput?.value || (await loadAppUrl()));
     const endpointUrl = new URL("/api/capture", appUrl).toString();
+    const captureKey = captureKeyInput?.value.trim() || (await loadCaptureKey());
+    if (!isLocalEndpoint(endpointUrl) && !captureKey) throw new Error("Falta la clave privada de captura.");
     const captureBody = captureBodyForEndpoint(result, endpointUrl);
     const response = await fetch(endpointUrl, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(captureKey ? { "x-instakeep-key": captureKey } : {}) },
       body: JSON.stringify({
         url: result.url,
         title: result.title,

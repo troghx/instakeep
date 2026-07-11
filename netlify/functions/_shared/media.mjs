@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import path from "node:path";
@@ -19,7 +19,7 @@ export function corsHeaders(extra = {}) {
   return {
     "access-control-allow-origin": "*",
     "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
-    "access-control-allow-headers": "content-type",
+    "access-control-allow-headers": "content-type,x-instakeep-key",
     "cache-control": "no-store",
     ...extra,
   };
@@ -630,6 +630,14 @@ function normalizeZipItems(payload) {
 
 export async function handleCaptureRequest(request) {
   if (request.method === "OPTIONS") return optionsResponse();
+  const configuredKey = String(process.env.CAPTURE_ACCESS_KEY || "");
+  const suppliedKey = String(request.headers.get("x-instakeep-key") || "");
+  const configuredKeyBuffer = Buffer.from(configuredKey);
+  const suppliedKeyBuffer = Buffer.from(suppliedKey);
+  const authorized = configuredKeyBuffer.length > 0 && configuredKeyBuffer.length === suppliedKeyBuffer.length &&
+    timingSafeEqual(configuredKeyBuffer, suppliedKeyBuffer);
+  if (!configuredKey) return jsonResponse(503, { ok: false, error: "Capture access is not configured" });
+  if (!authorized) return jsonResponse(401, { ok: false, error: "Capture access denied" });
   const store = captureStore();
 
   if (request.method === "GET") {

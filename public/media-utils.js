@@ -1,0 +1,40 @@
+export function parseSrcset(value) {
+  if (typeof value !== "string") return [];
+  return value.split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
+    const [src, descriptor = ""] = part.split(/\s+/, 2);
+    const widthMatch = descriptor.match(/^(\d+)w$/i);
+    const densityMatch = descriptor.match(/^(\d+(?:\.\d+)?)x$/i);
+    return { src, width: widthMatch ? Number(widthMatch[1]) : 0, density: densityMatch ? Number(densityMatch[1]) : 0 };
+  }).filter((resource) => resource.src);
+}
+
+export function mediaIdentity(value) {
+  const normalized = String(value || "").trim();
+  if (!normalized) return "";
+  try {
+    const url = new URL(normalized);
+    const cacheKey = url.searchParams.get("ig_cache_key");
+    if (cacheKey) return `instagram:${cacheKey}`;
+    url.searchParams.delete("bytestart");
+    url.searchParams.delete("byteend");
+    return url.toString();
+  } catch { return normalized; }
+}
+
+export function mediaPixelArea(item) {
+  return Math.max(0, Number(item?.width || 0)) * Math.max(0, Number(item?.height || 0));
+}
+
+export function preferMediaItem(left, right) {
+  const areaDelta = mediaPixelArea(right) - mediaPixelArea(left);
+  if (areaDelta) return areaDelta > 0 ? right : left;
+  const bitrateDelta = Number(right?.bitrate || 0) - Number(left?.bitrate || 0);
+  return bitrateDelta > 0 ? right : left;
+}
+
+export function qualityResultScore(result) {
+  const pixels = Number(result?.probe?.width || 0) * Number(result?.probe?.height || 0);
+  const bitrate = Number(result?.probe?.bitrate || result?.candidate?.bitrate || 0);
+  const bytes = Number(result?.probe?.contentLength || 0);
+  return pixels * 1_000_000 + bitrate * 1_000 + Math.min(bytes, 999_999_999) + Number(result?.candidate?.priority || 0) - Number(result?.index || 0);
+}

@@ -25,6 +25,7 @@
             <span>Abre la publicación, pulsa la extensión “Capture current tab” y vuelve aquí para cargarla en local o Netlify.</span>
           </div>
           <button id="load-capture" type="button">Usar captura local</button>
+          <input id="capture-key" class="capture-key" type="password" autocomplete="off" placeholder="Clave privada" aria-label="Clave privada de captura" />
         </div>
 
         <details class="advanced-source">
@@ -74,6 +75,10 @@
 
         <div class="gallery-toolbar" id="gallery-toolbar" hidden>
           <div class="filter-panel" aria-label="Filtros rapidos de galeria">
+            <label class="gallery-search">
+              <span>Buscar</span>
+              <input id="gallery-search" type="search" placeholder="caption, tipo o fuente" autocomplete="off" />
+            </label>
             <div class="filter-group" role="group" aria-label="Vista de galeria capturada">
               <span>Vista</span>
               <button class="filter-chip is-active" type="button" data-gallery-mode="clean">Limpia</button>

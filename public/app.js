@@ -1,3 +1,5 @@
+import { mediaIdentity, parseSrcset, preferMediaItem, qualityResultScore } from "./media-utils.js";
+
 const MEDIA_EXTENSIONS = /\.(avif|gif|hei[cf]|jpe?g|m3u8?|m4v|mov|mp4|png|webm|webp)(?:$|[?#])/i;
 const VIDEO_EXTENSIONS = /\.(m3u8?|m4v|mov|mp4|webm)(?:$|[?#])/i;
 const IMAGE_EXTENSIONS = /\.(avif|gif|hei[cf]|jpe?g|png|webp)(?:$|[?#])/i;
@@ -24,6 +26,7 @@ const elements = {
   sourceInput: document.querySelector("#source-input"),
   parseSource: document.querySelector("#parse-source"),
   loadCapture: document.querySelector("#load-capture"),
+  captureKey: document.querySelector("#capture-key"),
   upgradeQuality: document.querySelector("#upgrade-quality"),
   downloadLarge: document.querySelector("#download-large"),
   downloadReport: document.querySelector("#download-report"),
@@ -63,6 +66,7 @@ const elements = {
   categoryTrigger: document.querySelector("#category-trigger"),
   categoryRail: document.querySelector("#category-rail"),
   categoryPopover: document.querySelector("#category-popover"),
+  gallerySearch: document.querySelector("#gallery-search"),
 };
 
 const GALLERY_VIRTUALIZE_AT = 96;
@@ -99,6 +103,7 @@ const galleryFilters = {
   orientation: "all",
   quality: "all",
   category: "all",
+  search: "",
 };
 let viewerState = {
   item: null,
@@ -120,6 +125,12 @@ const isLocalServerMode = ["localhost", "127.0.0.1", "::1"].includes(window.loca
 const isGitHubPagesMode = window.location.hostname.endsWith(".github.io");
 const hasServerApi = isLocalServerMode || (!isGitHubPagesMode && /^https?:$/.test(window.location.protocol));
 const isStaticPagesMode = !hasServerApi;
+if (elements.captureKey && isLocalServerMode) elements.captureKey.hidden = true;
+
+function captureHeaders() {
+  const key = elements.captureKey?.value.trim() || "";
+  return key ? { "x-instakeep-key": key } : {};
+}
 
 function setMessage(text, isError = false) {
   elements.message.textContent = text;
@@ -791,12 +802,7 @@ function resourcesFromFields(node, names) {
 }
 
 function resourcesFromSrcset(value) {
-  if (typeof value !== "string") return [];
-  return value
-    .split(",")
-    .map((part) => part.trim().split(/\s+/)[0])
-    .filter(Boolean)
-    .map((src) => ({ src }));
+  return parseSrcset(value);
 }
 
 function collectStructuredMedia(root) {
@@ -1187,27 +1193,33 @@ function filterCaptureResourceNoise(items, rows, captureContext) {
 }
 
 function dedupeItems(items) {
-  const seen = new Set();
-  return items.filter((item) => {
-    const key = canonicalMediaUrl(item.url) || item.url;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
+  const byKey = new Map();
+  items.forEach((item) => {
+    const key = mediaIdentity(canonicalMediaUrl(item.url) || item.url);
+    const previous = byKey.get(key);
+    if (!previous) return void byKey.set(key, item);
+    const preferred = preferMediaItem(previous, item);
+    byKey.set(key, { ...previous, ...preferred, caption: preferred.caption || previous.caption || "" });
   });
+  return [...byKey.values()];
 }
 
 function dedupeItemsWithReport(items, rows) {
-  const seen = new Set();
+  const indexes = new Map();
   const result = [];
 
   items.forEach((item, index) => {
-    const key = canonicalMediaUrl(item.url) || item.url;
-    if (seen.has(key)) {
+    const key = mediaIdentity(canonicalMediaUrl(item.url) || item.url);
+    if (indexes.has(key)) {
       rows.push(reportRowForItem(item, "filtrada", "duplicada", index));
+      const resultIndex = indexes.get(key);
+      const previous = result[resultIndex];
+      const preferred = preferMediaItem(previous, item);
+      result[resultIndex] = { ...previous, ...preferred, caption: preferred.caption || previous.caption || "" };
       return;
     }
 
-    seen.add(key);
+    indexes.set(key, result.length);
     result.push(item);
   });
 
@@ -2026,9 +2038,7 @@ function largeDownloadItems(items) {
 }
 
 function qualityScore(result) {
-  const bytes = Number(result.probe.contentLength || 0);
-  const pixels = Number(result.probe.width || 0) * Number(result.probe.height || 0);
-  return bytes * 100 + pixels + Number(result.candidate.priority || 0) - result.index;
+  return qualityResultScore(result);
 }
 
 async function probeQualityCandidate(candidate) {
@@ -2820,6 +2830,12 @@ function matchesGalleryFilters(item) {
     if (width || height) return false;
   }
 
+  if (galleryFilters.search) {
+    const haystack = [item.caption, item.shortcode, item.platform, item.source, item.category, item.filename]
+      .filter(Boolean).join(" ").toLocaleLowerCase("es");
+    if (!haystack.includes(galleryFilters.search)) return false;
+  }
+
   return true;
 }
 
@@ -2911,6 +2927,8 @@ function resetGalleryFilters() {
   galleryFilters.orientation = "all";
   galleryFilters.quality = "all";
   galleryFilters.category = "all";
+  galleryFilters.search = "";
+  if (elements.gallerySearch) elements.gallerySearch.value = "";
 }
 
 function setGalleryMode(mode) {
@@ -3667,6 +3685,11 @@ elements.filterChips.forEach((chip) => {
   });
 });
 
+elements.gallerySearch?.addEventListener("input", () => {
+  galleryFilters.search = elements.gallerySearch.value.trim().toLocaleLowerCase("es");
+  renderGallery();
+});
+
 elements.galleryModeChips.forEach((chip) => {
   chip.addEventListener("click", () => {
     setGalleryMode(chip.dataset.galleryMode || "clean");
@@ -3884,7 +3907,9 @@ elements.loadCapture.addEventListener("click", async () => {
 
   let capture;
   try {
-    capture = await fetch("/api/capture", { cache: "no-store" }).then((response) => response.json());
+    const response = await fetch("/api/capture", { cache: "no-store", headers: captureHeaders() });
+    capture = await response.json();
+    if (!response.ok) throw new Error(capture.error || `HTTP ${response.status}`);
   } catch (error) {
     setMessage(`No pude leer la captura: ${error.message}`, true);
     return;
@@ -4080,7 +4105,7 @@ elements.clearAll.addEventListener("click", () => {
   renderActiveGallery();
   setMessage("");
   if (!isStaticPagesMode) {
-    fetch("/api/capture", { method: "DELETE" }).catch(() => {});
+    fetch("/api/capture", { method: "DELETE", headers: captureHeaders() }).catch(() => {});
   }
 });
 

@@ -296,6 +296,16 @@ button:disabled {
   white-space: nowrap;
 }
 
+.capture-key {
+  min-width: 140px;
+  max-width: 180px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  padding: 10px 12px;
+}
+
 .advanced-source {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   padding-top: 8px;
@@ -576,6 +586,30 @@ button:disabled {
   background: rgba(255, 255, 255, 0.025);
   padding: 5px;
 }
+
+.gallery-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: min(260px, 100%);
+  padding: 5px 8px;
+  border-radius: var(--radius-small);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.gallery-search span { color: var(--muted); font-size: 11px; font-weight: 900; }
+.gallery-search input {
+  min-width: 120px;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  padding: 5px 2px;
+  outline: none;
+}
+.gallery-search input:focus { border-bottom-color: var(--accent); }
 
 .filter-group span,
 .selection-panel span {

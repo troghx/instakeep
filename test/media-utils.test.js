@@ -1,0 +1,18 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mediaIdentity, parseSrcset, preferMediaItem, qualityResultScore } from "../public/media-utils.js";
+
+test("parseSrcset keeps width descriptors", () => {
+  assert.deepEqual(parseSrcset("a.jpg 640w, b.jpg 1440w"), [
+    { src: "a.jpg", width: 640, density: 0 }, { src: "b.jpg", width: 1440, density: 0 },
+  ]);
+});
+test("Instagram variants share an identity", () => {
+  assert.equal(mediaIdentity("https://a.fbcdn.net/x?ig_cache_key=ABC&stp=s640"), mediaIdentity("https://b.fbcdn.net/y?stp=s1440&ig_cache_key=ABC"));
+});
+test("larger media wins", () => assert.equal(preferMediaItem({ width: 640, height: 640 }, { width: 1440, height: 1440 }).width, 1440));
+test("resolution outranks byte size", () => {
+  const small = { probe: { width: 640, height: 640, contentLength: 20_000_000 }, candidate: {}, index: 0 };
+  const large = { probe: { width: 1440, height: 1440, contentLength: 1_000_000 }, candidate: {}, index: 1 };
+  assert.ok(qualityResultScore(large) > qualityResultScore(small));
+});
