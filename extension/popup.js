@@ -1,4 +1,4 @@
-import { instagramStoryContext } from "../public/media-utils.js";
+import { instagramStoryContext } from "./media-utils.js";
 
 const statusNode = document.querySelector("#status");
 const captureButton = document.querySelector("#capture");
