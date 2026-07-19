@@ -47,6 +47,7 @@ Flujos soportados:
 4. Pulsar `Mejorar calidad` para que la app pruebe variantes HD conocidas (`orig`, `originals`, `s1080x1080`, parametros de ancho/alto, etc.) y use solo las URLs que realmente respondan como imagen/video.
 5. Pulsar `Descargar >500 ZIP` para bajar en un solo archivo imagenes de al menos `500 x 500` y videos detectados, excluyendo cualquier media con dimension `540`.
 6. Instagram conserva un helper opcional que genera la consulta GraphQL para posts/reels, pero ya no es el flujo principal.
+7. En historias privadas, la extension consulta desde la sesion abierta de Instagram las variantes estructuradas y conserva la de mayor resolucion disponible; no envia cookies ni credenciales a Instakeep.
 
 La descarga y la prueba de calidad usan un proxy local o Netlify Function que solo acepta URLs publicas `https` de imagen/video. El backend rechaza hosts locales o privados.
 

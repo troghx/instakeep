@@ -8,6 +8,24 @@ export function parseSrcset(value) {
   }).filter((resource) => resource.src);
 }
 
+export function instagramStoryContext(value) {
+  try {
+    const url = new URL(String(value || ""));
+    if (!/(^|\.)instagram\.com$/i.test(url.hostname)) return null;
+
+    const highlightMatch = url.pathname.match(/^\/stories\/highlights\/(\d+)\/?$/i);
+    if (highlightMatch) {
+      return { reelId: `highlight:${highlightMatch[1]}`, mediaId: "", username: "" };
+    }
+
+    const storyMatch = url.pathname.match(/^\/stories\/([A-Za-z0-9._]+)(?:\/(\d+))?\/?$/i);
+    if (!storyMatch) return null;
+    return { reelId: "", mediaId: storyMatch[2] || "", username: storyMatch[1] };
+  } catch {
+    return null;
+  }
+}
+
 export function instagramMediaMetadata(value) {
   try {
     const url = new URL(String(value || ""));
@@ -59,4 +77,15 @@ export function qualityResultScore(result) {
   const bitrate = Number(result?.probe?.bitrate || result?.candidate?.bitrate || 0);
   const bytes = Number(result?.probe?.contentLength || 0);
   return pixels * 1_000_000 + bitrate * 1_000 + Math.min(bytes, 999_999_999) + Number(result?.candidate?.priority || 0) - Number(result?.index || 0);
+}
+
+export function appendCategoryButtonContent(button, label, count) {
+  const labelNode = button.ownerDocument.createElement("span");
+  labelNode.textContent = String(label ?? "");
+
+  const countNode = button.ownerDocument.createElement("span");
+  countNode.className = "cat-count";
+  countNode.textContent = String(count);
+
+  button.replaceChildren(labelNode, countNode);
 }

@@ -1,3 +1,5 @@
+import { instagramStoryContext } from "../public/media-utils.js";
+
 const statusNode = document.querySelector("#status");
 const captureButton = document.querySelector("#capture");
 const deepCaptureButton = document.querySelector("#deep-capture");
@@ -93,7 +95,7 @@ appUrlInput?.addEventListener("change", async () => {
   }
 });
 
-async function collectCurrentPage(options = {}) {
+async function collectCurrentPage(options = {}, storyContext = null) {
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
   const maxResourceUrls = 60_000;
@@ -481,6 +483,79 @@ async function collectCurrentPage(options = {}) {
     }
   };
 
+  const instagramRequestHeaders = {
+    accept: "application/json",
+    "x-ig-app-id": "936619743392459",
+    "x-requested-with": "XMLHttpRequest",
+  };
+
+  const mediaUrlPath = (value) => {
+    try {
+      return new URL(value).pathname;
+    } catch {
+      return "";
+    }
+  };
+
+  const storyItemUrls = (item) => [
+    ...(Array.isArray(item?.image_versions2?.candidates) ? item.image_versions2.candidates : []),
+    ...(Array.isArray(item?.video_versions) ? item.video_versions : []),
+    ...(item?.video_url ? [{ url: item.video_url }] : []),
+  ].map((candidate) => candidate?.url || candidate?.src || "").filter(Boolean);
+
+  const fetchInstagramStoryRoot = async () => {
+    if (!storyContext) return null;
+
+    let reelId = storyContext.reelId || "";
+    if (!reelId && storyContext.username) {
+      try {
+        const profileResponse = await fetch(
+          `/api/v1/users/web_profile_info/?username=${encodeURIComponent(storyContext.username)}`,
+          { credentials: "include", headers: instagramRequestHeaders },
+        );
+        if (profileResponse.ok) {
+          const profile = await profileResponse.json();
+          reelId = String(profile?.data?.user?.id || "");
+        }
+      } catch {
+        return null;
+      }
+    }
+    if (!reelId) return null;
+
+    try {
+      const response = await fetch(
+        `/api/v1/feed/reels_media/?reel_ids=${encodeURIComponent(reelId)}`,
+        { credentials: "include", headers: instagramRequestHeaders },
+      );
+      if (!response.ok) return null;
+      const payload = await response.json();
+      let storyItems = Object.values(payload?.reels || {}).flatMap((reel) => reel?.items || []);
+
+      if (storyContext.mediaId) {
+        const exactItems = storyItems.filter((item) =>
+          [item?.pk, item?.id].some((value) => String(value || "").split("_")[0] === storyContext.mediaId),
+        );
+        if (exactItems.length > 0) storyItems = exactItems;
+      } else if (!deep) {
+        const visiblePaths = new Set(
+          [...mediaElementMap.values()]
+            .filter((item) => item.clientWidth > 0 && item.clientHeight > 0)
+            .map((item) => mediaUrlPath(item.url))
+            .filter(Boolean),
+        );
+        const visibleItems = storyItems.filter((item) =>
+          storyItemUrls(item).some((url) => visiblePaths.has(mediaUrlPath(url))),
+        );
+        if (visibleItems.length > 0) storyItems = visibleItems;
+      }
+
+      return { __instakeepStoryItems: storyItems };
+    } catch {
+      return null;
+    }
+  };
+
   const collectInstagramStructuredMedia = async () => {
     if (!/instagram\.com$/i.test(location.hostname) && !/\.instagram\.com$/i.test(location.hostname)) return [];
 
@@ -547,8 +622,20 @@ async function collectCurrentPage(options = {}) {
         return;
       }
 
+      if (Array.isArray(node.__instakeepStoryItems)) {
+        node.__instakeepStoryItems.forEach((item) => walk(item, {
+          ...context,
+          allowAny: true,
+          category: "Stories",
+          shortcode: String(item?.pk || item?.id || "story"),
+        }));
+        return;
+      }
+
       const nodeShortcode = node.shortcode || node.code || context.shortcode || "";
-      const matchedShortcode = allowedShortcodes.has(nodeShortcode)
+      const matchedShortcode = context.allowAny
+        ? nodeShortcode || context.shortcode || "story"
+        : allowedShortcodes.has(nodeShortcode)
         ? nodeShortcode
         : allowedShortcodes.has(context.shortcode)
           ? context.shortcode
@@ -611,6 +698,9 @@ async function collectCurrentPage(options = {}) {
         });
       }
     }
+
+    const storyRoot = await fetchInstagramStoryRoot();
+    if (storyRoot) walk(storyRoot);
 
     return [...items.values()].sort((a, b) => {
       const aOrder = profileOrder.has(a.shortcode) ? profileOrder.get(a.shortcode) : 0;
@@ -720,7 +810,7 @@ async function sendCapture(deep) {
     const [injection] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: collectCurrentPage,
-      args: [{ deep }],
+      args: [{ deep }, instagramStoryContext(tab.url)],
     });
 
     const result = injection?.result;
@@ -746,7 +836,7 @@ async function sendCapture(deep) {
       throw new Error(payload.error || `HTTP ${response.status}`);
     }
 
-    statusNode.textContent = `Captura enviada a ${new URL(appUrl).hostname}: ${result.mediaElementCount} media visibles, ${result.structuredMediaCount || 0} de carrusel, ${result.resourceUrlCount + result.elementUrlCount} URLs unicas, ${result.performanceResourceCount || 0} recursos perf, ${result.snapshots} pasos de scroll.`;
+    statusNode.textContent = `Captura enviada a ${new URL(appUrl).hostname}: ${result.mediaElementCount} media visibles, ${result.structuredMediaCount || 0} estructurados, ${result.resourceUrlCount + result.elementUrlCount} URLs unicas, ${result.performanceResourceCount || 0} recursos perf, ${result.snapshots} pasos de scroll.`;
   } catch (error) {
     statusNode.textContent = `No pude capturar: ${error.message}`;
   } finally {

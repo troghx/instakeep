@@ -1,11 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { instagramTrackType, mediaIdentity, parseSrcset, preferMediaItem, qualityResultScore } from "../public/media-utils.js";
+import { instagramStoryContext, instagramTrackType, mediaIdentity, parseSrcset, preferMediaItem, qualityResultScore } from "../public/media-utils.js";
 
 test("parseSrcset keeps width descriptors", () => {
   assert.deepEqual(parseSrcset("a.jpg 640w, b.jpg 1440w"), [
     { src: "a.jpg", width: 640, density: 0 }, { src: "b.jpg", width: 1440, density: 0 },
   ]);
+});
+
+test("Instagram story URLs resolve to authenticated reel requests", () => {
+  assert.deepEqual(instagramStoryContext("https://www.instagram.com/stories/highlights/17891034170802334/"), {
+    reelId: "highlight:17891034170802334",
+    mediaId: "",
+    username: "",
+  });
+  assert.deepEqual(instagramStoryContext("https://www.instagram.com/stories/example.user/1234567890/"), {
+    reelId: "",
+    mediaId: "1234567890",
+    username: "example.user",
+  });
+  assert.equal(instagramStoryContext("https://example.com/stories/user/123/"), null);
 });
 test("Instagram variants share an identity", () => {
   assert.equal(mediaIdentity("https://a.fbcdn.net/x?ig_cache_key=ABC&stp=s640"), mediaIdentity("https://b.fbcdn.net/y?stp=s1440&ig_cache_key=ABC"));

@@ -3,44 +3,71 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Media Local Gallery</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23010103'/%3E%3Cpath d='M3 8h10M8 3v10' stroke='%2339e49d' stroke-width='2'/%3E%3C/svg%3E" />
+    <title>Instakeep</title>
+    <meta name="description" content="Captura y organiza tu media en una galería privada." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23ff4f1f'/%3E%3Cpath d='M8 3v7m0 0 2.5-2.5M8 10 5.5 7.5M4 13h8' fill='none' stroke='white' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.4'/%3E%3C/svg%3E" />
+    <script>
+      (() => {
+        try {
+          const savedTheme = localStorage.getItem("instakeep-theme");
+          const systemTheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+          document.documentElement.dataset.theme = ["light", "dark"].includes(savedTheme) ? savedTheme : systemTheme;
+        } catch {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <main class="app-shell">
       <section class="workspace" aria-labelledby="app-title">
         <div class="title-row">
-          <div>
-            <p class="eyebrow">Private workflow</p>
-            <h1 id="app-title">Media Local Gallery</h1>
+          <a class="brand" href="./" aria-label="Instakeep, inicio">
+            <span class="brand-mark" aria-hidden="true">i</span>
+            <span id="app-title">instakeep</span>
+          </a>
+          <div class="header-actions">
+            <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Cambiar a modo oscuro" title="Cambiar a modo oscuro">
+              <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21.5 14.0784C20.3003 14.7189 18.9301 15.0821 17.4751 15.0821C12.7491 15.0821 8.91792 11.2509 8.91792 6.52485C8.91792 5.06986 9.28105 3.69968 9.92163 2.5C5.66765 3.49698 2.5 7.31513 2.5 11.8731C2.5 17.1899 6.8101 21.5 12.1269 21.5C16.6849 21.5 20.503 18.3324 21.5 14.0784Z" />
+              </svg>
+              <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M17 12C17 14.7614 14.7614 17 12 17C9.23858 17 7 14.7614 7 12C7 9.23858 9.23858 7 12 7C14.7614 7 17 9.23858 17 12Z" />
+                <path d="M12 2V3.5M12 20.5V22M19.0708 19.0713L18.0101 18.0106M5.98926 5.98926L4.9286 4.9286M22 12H20.5M3.5 12H2M19.0713 4.92871L18.0106 5.98937M5.98975 18.0107L4.92909 19.0714" />
+              </svg>
+            </button>
+            <div class="privacy-note" id="privacy-status">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12Z" />
+                <path d="M12 13C13.1046 13 14 12.1046 14 11C14 9.89543 13.1046 9 12 9C10.8954 9 10 9.89543 10 11C10 12.1046 10.8954 13 12 13ZM12 13V16" />
+              </svg>
+              <span>Local</span>
+            </div>
+            <button id="load-capture" type="button">
+              <span>Cargar captura</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M18.5 12H5" />
+                <path d="M13 18S19 13.5811 19 12C19 10.4188 13 6 13 6" />
+              </svg>
+            </button>
           </div>
-          <div class="status-pill" id="privacy-status">Solo localhost</div>
-        </div>
-
-        <div class="capture-card">
-          <div>
-            <p class="eyebrow">Flujo recomendado</p>
-            <strong>Captura la pestaña activa y trae la galería limpia.</strong>
-            <span>Abre la publicación, pulsa la extensión “Capture current tab” y vuelve aquí para cargarla en local o Netlify.</span>
-          </div>
-          <button id="load-capture" type="button">Usar captura local</button>
         </div>
 
         <details class="advanced-source">
-          <summary>Avanzado: pegar HTML, JSON o URLs manualmente</summary>
+          <summary>Más formas de importar</summary>
           <textarea
             id="source-input"
             rows="6"
             spellcheck="false"
             placeholder="Pega aqui HTML/JSON/source si necesitas revisar algo sin usar la extension..."
           ></textarea>
-          <button id="parse-source" type="button" class="secondary">Mostrar galeria manual</button>
+          <button id="parse-source" type="button" class="secondary">Importar contenido</button>
 
           <div class="file-drop-zone" id="file-drop-zone" title="Suelta archivos .html (código fuente de página) o capturas de pantalla de perfiles de Instagram">
             <div class="file-drop-inner">
-              <strong>Arrastra aquí archivos</strong>
-              <span>.html (View Page Source o guardado completo) o capturas de pantalla (.png / .jpg)</span>
+              <strong>Suelta archivos aquí</strong>
+              <span>HTML, PNG o JPG</span>
             </div>
             <div class="file-drop-actions">
               <button id="choose-html" type="button" class="tertiary small">Elegir .html / fuente</button>
@@ -49,7 +76,7 @@
             <input id="file-input-html" type="file" accept=".html,.htm,text/html,application/xhtml+xml" hidden />
             <input id="file-input-image" type="file" accept="image/*" hidden multiple />
           </div>
-          <p class="file-drop-hint">Screenshots: extraemos la grilla aproximada de posts (miniaturas visibles en tu captura). <strong>Para fotos originales en alta calidad y videos usa siempre la extensión + "Captura profunda".</strong> Instagram no expone los archivos reales en una imagen estática.</p>
+          <p class="file-drop-hint">Las capturas sólo recuperan miniaturas. Para originales y video, usa la extensión.</p>
         </details>
 
         <div class="action-row" hidden>
@@ -65,11 +92,17 @@
 
       <section class="results" aria-labelledby="results-title">
         <div class="results-header">
-          <div>
-            <p class="eyebrow">Galeria</p>
-            <h2 id="results-title">Media encontrada</h2>
-          </div>
+          <h2 id="results-title">Galería</h2>
           <span id="results-count">0 elementos</span>
+        </div>
+
+        <div class="gallery-intro" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d="M5 21C9.20998 16.2487 13.9412 9.9475 21 14.6734" />
+            <path d="M14 3.00231H11.5C7.02166 3 4.78249 3 3.39124 4.39124C2 5.78249 2 8.02166 2 12.5C2 16.9783 2 19.2175 3.39124 20.6088C4.78249 22 7.02166 22 11.5 22C15.9783 22 18.2175 22 19.6088 20.6088C20.9472 19.2703 20.998 17.147 20.9999 13" />
+            <path d="M17 7.5C17.4915 8.0057 18.7998 10 19.5 10M22 7.5C21.5085 8.0057 20.2002 10 19.5 10M19.5 10V2" />
+          </svg>
+          <p>Sin contenido</p>
         </div>
 
         <div class="gallery-toolbar" id="gallery-toolbar" hidden>
@@ -78,11 +111,6 @@
               <span>Buscar</span>
               <input id="gallery-search" type="search" placeholder="caption, tipo o fuente" autocomplete="off" />
             </label>
-            <div class="filter-group" role="group" aria-label="Vista de galeria capturada">
-              <span>Vista</span>
-              <button class="filter-chip is-active" type="button" data-gallery-mode="clean">Limpia</button>
-              <button class="filter-chip" type="button" data-gallery-mode="complete" disabled>Completa</button>
-            </div>
             <div class="filter-group" role="group" aria-label="Filtrar por tipo">
               <span>Tipo</span>
               <button class="filter-chip is-active" type="button" data-filter-group="type" data-filter-value="all">Todo</button>

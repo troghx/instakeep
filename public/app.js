@@ -1,4 +1,5 @@
 import {
+  appendCategoryButtonContent,
   instagramMediaMetadata,
   instagramTrackType,
   mediaIdentity,
@@ -73,7 +74,33 @@ const elements = {
   categoryRail: document.querySelector("#category-rail"),
   categoryPopover: document.querySelector("#category-popover"),
   gallerySearch: document.querySelector("#gallery-search"),
+  themeToggle: document.querySelector("#theme-toggle"),
 };
+
+const THEME_STORAGE_KEY = "instakeep-theme";
+
+function applyTheme(theme, { persist = true } = {}) {
+  const nextTheme = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = nextTheme;
+  const nextLabel = nextTheme === "dark" ? "Cambiar a modo claro" : "Cambiar a modo oscuro";
+  if (elements.themeToggle) {
+    elements.themeToggle.setAttribute("aria-label", nextLabel);
+    elements.themeToggle.title = nextLabel;
+    elements.themeToggle.setAttribute("aria-pressed", String(nextTheme === "dark"));
+  }
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+    } catch {
+      // The theme still works for this session when storage is unavailable.
+    }
+  }
+}
+
+applyTheme(document.documentElement.dataset.theme, { persist: false });
+elements.themeToggle?.addEventListener("click", () => {
+  applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+});
 
 const GALLERY_VIRTUALIZE_AT = 96;
 const GALLERY_OVERSCAN_ROWS = 3;
@@ -3180,8 +3207,8 @@ function populateCategorySelector() {
   if (!ctrl || !rail || !pop) return;
 
   const cats = getUniqueCategories(currentItems);
-  rail.innerHTML = "";
-  pop.innerHTML = "";
+  rail.replaceChildren();
+  pop.replaceChildren();
   pop.hidden = false;
 
   if (cats.length <= 1) {
@@ -3198,7 +3225,7 @@ function populateCategorySelector() {
   allBtn.type = "button";
   allBtn.className = galleryFilters.category === "all" ? "is-active" : "";
   allBtn.setAttribute("aria-pressed", String(galleryFilters.category === "all"));
-  allBtn.innerHTML = `<span>Todas las secciones</span><span class="cat-count">${currentItems.length}</span>`;
+  appendCategoryButtonContent(allBtn, "Todas las secciones", currentItems.length);
   allBtn.addEventListener("click", () => {
     if (galleryFilters.category === "all") return;
     galleryFilters.category = "all";
@@ -3224,7 +3251,7 @@ function populateCategorySelector() {
     btn.type = "button";
     btn.className = galleryFilters.category === cat ? "is-active" : "";
     btn.setAttribute("aria-pressed", String(galleryFilters.category === cat));
-    btn.innerHTML = `<span>${cat}</span><span class="cat-count">${count}</span>`;
+    appendCategoryButtonContent(btn, cat, count);
     btn.addEventListener("click", (ev) => {
       ev.stopImmediatePropagation();
       galleryFilters.category = galleryFilters.category === cat ? "all" : cat;

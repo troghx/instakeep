@@ -2,18 +2,27 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  RESOURCE_BUDGETS,
+  assertAllowedPublicHttpsUrl,
+  assertHlsSegmentCount,
+  boundedStream,
+  createTransferBudget,
+  consumeTransferBudget,
+  isResourceLimitError,
+  safeFetchPublicHttps,
+  validateCapturePayload,
+  validateZipPayload,
+} from "../shared/security.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const publicDir = path.join(rootDir, "public");
 const port = Number.parseInt(process.env.PORT || "5177", 10);
-const captureLimitBytes = 260 * 1024 * 1024;
-const zipRequestLimitBytes = 5 * 1024 * 1024;
-const maxZipItems = 300;
+const captureLimitBytes = RESOURCE_BUDGETS.localCaptureRequestBytes;
+const zipRequestLimitBytes = RESOURCE_BUDGETS.zipRequestBytes;
 let latestCapture = null;
 const zipBatches = new Map();
 
@@ -189,60 +198,9 @@ function hasMediaExtension(value) {
   return /\.(avif|gif|jpe?g|m3u8?|m4v|mov|mp4|png|webm|webp)(?:$|[?#])/i.test(value);
 }
 
-function isBlockedIpAddress(value) {
-  const host = String(value || "").toLowerCase();
-  const ipVersion = isIP(host);
-  if (!ipVersion) return false;
-
-  if (ipVersion === 6) {
-    return host === "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:");
-  }
-
-  const octets = host.split(".").map(Number);
-  return (
-    octets[0] === 10 ||
-    octets[0] === 127 ||
-    (octets[0] === 169 && octets[1] === 254) ||
-    (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
-    (octets[0] === 192 && octets[1] === 168)
-  );
-}
-
-function isBlockedHostname(hostname) {
-  const host = hostname.toLowerCase();
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    host === "0.0.0.0"
-  ) {
-    return true;
-  }
-
-  return isBlockedIpAddress(host);
-}
-
-function isAllowedDownloadUrl(url) {
-  return url.protocol === "https:" && !isBlockedHostname(url.hostname);
-}
-
 function isAllowedPageResolveHost(hostname) {
   const host = hostname.toLowerCase();
   return host === "x.com" || host === "twitter.com" || host.endsWith(".twitter.com");
-}
-
-async function assertAllowedPublicHttpsUrl(url) {
-  if (!isAllowedDownloadUrl(url)) {
-    throw new Error("Only public HTTPS URLs are allowed");
-  }
-
-  if (isIP(url.hostname)) return;
-
-  const addresses = await lookup(url.hostname, { all: true });
-  if (addresses.length === 0 || addresses.some((entry) => isBlockedIpAddress(entry.address))) {
-    throw new Error("URL resolves to a private or local network address");
-  }
 }
 
 function extensionFromContentType(contentType) {
@@ -464,43 +422,6 @@ class ZipStream {
   }
 }
 
-async function fetchWithTimeout(url, init, timeoutMs = 12000) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-async function safeFetchPublicHttps(startUrl, init, timeoutMs = 12000) {
-  let currentUrl = startUrl;
-
-  for (let redirectCount = 0; redirectCount < 6; redirectCount += 1) {
-    await assertAllowedPublicHttpsUrl(currentUrl);
-    const response = await fetchWithTimeout(
-      currentUrl,
-      {
-        ...init,
-        redirect: "manual",
-      },
-      timeoutMs,
-    );
-
-    if (![301, 302, 303, 307, 308].includes(response.status)) {
-      return { response, finalUrl: currentUrl };
-    }
-
-    const location = response.headers.get("location");
-    if (!location) return { response, finalUrl: currentUrl };
-    if (response.body) response.body.cancel().catch(() => {});
-    currentUrl = new URL(location, currentUrl);
-  }
-
-  throw new Error("Too many redirects");
-}
-
 async function fetchMediaProbe(mediaUrl, method, options = {}) {
   const { response: upstream, finalUrl } = await safeFetchPublicHttps(mediaUrl, {
     method,
@@ -536,7 +457,7 @@ async function fetchMediaProbe(mediaUrl, method, options = {}) {
   };
 }
 
-async function readResponseText(response, maxBytes = 8 * 1024 * 1024) {
+async function readResponseText(response, maxBytes = RESOURCE_BUDGETS.hlsPlaylistBytes) {
   if (!response.body) return "";
   const chunks = [];
   let total = 0;
@@ -593,7 +514,7 @@ async function fetchHlsPlaylist(playlistUrl) {
 }
 
 async function resolveHlsPlaylist(playlistUrl, playlistText, depth = 0) {
-  if (depth > 5) throw new Error("HLS playlist has too many nested variants");
+  if (depth > RESOURCE_BUDGETS.hlsMaxDepth) throw new Error("HLS playlist has too many nested variants");
   if (!playlistText.includes("#EXTM3U")) throw new Error("URL did not return an HLS playlist");
 
   const lines = playlistText
@@ -626,6 +547,10 @@ async function resolveHlsPlaylist(playlistUrl, playlistText, depth = 0) {
       resolution: attrs.RESOLUTION || "",
     });
   });
+
+  if (variants.length > RESOURCE_BUDGETS.hlsMaxVariants) {
+    throw new Error("HLS playlist has too many variants");
+  }
 
   if (variants.length > 0) {
     const eligible = variants
@@ -660,7 +585,7 @@ async function resolveHlsPlaylist(playlistUrl, playlistText, depth = 0) {
     if (/\.(m4s|mp4)(?:$|[?#])/i.test(partUrl)) isFragmentedMp4 = true;
   });
 
-  if (parts.length === 0) throw new Error("HLS playlist has no downloadable segments");
+  assertHlsSegmentCount(parts.length);
 
   return {
     parts,
@@ -682,8 +607,16 @@ function hlsSegmentLooksValid(contentType, finalUrl) {
   return !cleanType.startsWith("text/") && !cleanType.includes("json") && !cleanType.includes("mpegurl");
 }
 
-async function* hlsPartStream(parts) {
+async function* hlsPartStream(parts, parentBudgets = []) {
+  assertHlsSegmentCount(parts.length);
+  const hlsBudget = createTransferBudget({
+    maxBytes: RESOURCE_BUDGETS.hlsTotalBytes,
+    maxTimeMs: RESOURCE_BUDGETS.hlsTimeMs,
+    label: "HLS download",
+  });
+
   for (const part of parts) {
+    consumeTransferBudget(hlsBudget, 0);
     const partUrl = new URL(part);
     const { response, finalUrl } = await safeFetchPublicHttps(
       partUrl,
@@ -697,8 +630,17 @@ async function* hlsPartStream(parts) {
       throw new Error(`HLS segment returned ${response.status || "an error"} ${contentType}`);
     }
 
-    for await (const rawChunk of response.body) {
-      yield rawChunk;
+    const segmentBudget = createTransferBudget({
+      maxBytes: RESOURCE_BUDGETS.hlsSegmentBytes,
+      maxTimeMs: RESOURCE_BUDGETS.hlsTimeMs,
+      label: "HLS segment",
+    });
+    for await (const chunk of boundedStream(
+      response.body,
+      [hlsBudget, segmentBudget, ...parentBudgets],
+      "HLS segment",
+    )) {
+      yield chunk;
     }
   }
 }
@@ -1000,7 +942,7 @@ function cleanupZipBatches() {
 }
 
 function normalizeZipItems(payload) {
-  const rawItems = Array.isArray(payload?.items) ? payload.items.slice(0, maxZipItems) : [];
+  const rawItems = Array.isArray(payload?.items) ? payload.items : [];
   const usedNames = new Set();
   const items = [];
 
@@ -1035,6 +977,7 @@ async function prepareDownloadZip(req, res) {
   let payload;
   try {
     payload = JSON.parse(await readRequestBody(req, zipRequestLimitBytes));
+    validateZipPayload(payload);
   } catch (error) {
     sendJson(res, 400, { ok: false, error: error.message });
     return;
@@ -1070,11 +1013,22 @@ async function streamDownloadZip(res, batch) {
   const zip = new ZipStream(res);
   const failures = [];
   const reportRows = [];
+  const zipBudget = createTransferBudget({
+    maxBytes: RESOURCE_BUDGETS.zipTotalBytes,
+    maxTimeMs: RESOURCE_BUDGETS.zipTimeMs,
+    label: "ZIP download",
+  });
 
   for (let index = 0; index < batch.items.length; index += 1) {
     const item = batch.items[index];
+    const itemBudget = createTransferBudget({
+      maxBytes: RESOURCE_BUDGETS.zipItemBytes,
+      maxTimeMs: RESOURCE_BUDGETS.zipTimeMs,
+      label: "ZIP item",
+    });
     let mediaUrl;
     try {
+      consumeTransferBudget(zipBudget, 0);
       mediaUrl = new URL(item.url);
       await assertAllowedPublicHttpsUrl(mediaUrl);
       const { response: upstream, finalUrl } = await safeFetchPublicHttps(
@@ -1088,7 +1042,7 @@ async function streamDownloadZip(res, batch) {
       if (isHlsContentResponse(cleanContentType, finalUrl)) {
         const playlist = await resolveHlsFromResponse(finalUrl, upstream);
         const filename = ensureFilenameExtension(item.filename, playlist.extension);
-        const bytes = await zip.addStream(filename, hlsPartStream(playlist.parts));
+        const bytes = await zip.addStream(filename, hlsPartStream(playlist.parts, [zipBudget, itemBudget]));
         reportRows.push({
           status: "downloaded",
           filename,
@@ -1120,7 +1074,10 @@ async function streamDownloadZip(res, batch) {
 
       const typeExt = extensionFromContentType(contentType);
       const filename = path.extname(item.filename) || !typeExt ? item.filename : `${item.filename}${typeExt}`;
-      const bytes = await zip.addStream(filename, upstream.body);
+      const bytes = await zip.addStream(
+        filename,
+        boundedStream(upstream.body, [zipBudget, itemBudget], "ZIP item"),
+      );
       reportRows.push({
         status: "downloaded",
         filename,
@@ -1131,6 +1088,7 @@ async function streamDownloadZip(res, batch) {
         url: item.url,
       });
     } catch (error) {
+      if (isResourceLimitError(error)) throw error;
       failures.push(`${item.filename}: ${error.message}`);
       reportRows.push({
         status: "failed",
@@ -1201,7 +1159,11 @@ async function handleDownloadZip(req, res, requestUrl) {
   }
 
   zipBatches.delete(id);
-  await streamDownloadZip(res, batch);
+  try {
+    await streamDownloadZip(res, batch);
+  } catch {
+    res.destroy();
+  }
 }
 
 async function handleCapture(req, res) {
@@ -1242,8 +1204,10 @@ async function handleCapture(req, res) {
   }
 
   let payload;
+  let validated;
   try {
     payload = JSON.parse(await readRequestBody(req, captureLimitBytes));
+    validated = validateCapturePayload(payload, { maxBodyBytes: RESOURCE_BUDGETS.localCaptureBodyBytes });
   } catch (error) {
     const body = JSON.stringify({ ok: false, error: error.message });
     res.writeHead(400, {
@@ -1256,48 +1220,20 @@ async function handleCapture(req, res) {
     return;
   }
 
-  let sourceUrl;
-  try {
-    sourceUrl = new URL(payload.url);
-  } catch {
-    sourceUrl = null;
-  }
-
-  if (
-    !sourceUrl ||
-    !["http:", "https:"].includes(sourceUrl.protocol) ||
-    isBlockedHostname(sourceUrl.hostname)
-  ) {
-    const body = JSON.stringify({ ok: false, error: "Capture must come from a public http(s) page" });
-    res.writeHead(400, {
-      ...corsHeaders(),
-      "content-type": "application/json; charset=utf-8",
-      "content-length": Buffer.byteLength(body),
-      "cache-control": "no-store",
-    });
-    res.end(body);
-    return;
-  }
-
-  let parsedBody = null;
-  try {
-    parsedBody = JSON.parse(payload.body);
-  } catch {
-    parsedBody = null;
-  }
+  const { sourceUrl, parsedBody } = validated;
 
   latestCapture = {
     ok: true,
     url: sourceUrl.toString(),
-    body: String(payload.body || ""),
-    title: parsedBody?.title || payload.title || "",
+    body: validated.body,
+    title: validated.title,
     resourceCount: Array.isArray(parsedBody?.resources) ? parsedBody.resources.length : 0,
     performanceResourceCount: Array.isArray(parsedBody?.performanceResources) ? parsedBody.performanceResources.length : 0,
     elementCount: Array.isArray(parsedBody?.elements) ? parsedBody.elements.length : 0,
     mediaElementCount: Array.isArray(parsedBody?.mediaElements) ? parsedBody.mediaElements.length : 0,
     snapshots: Number(parsedBody?.snapshots || 0),
     scrollSteps: Number(parsedBody?.scrollSteps || parsedBody?.snapshots || 0),
-    bodyBytes: Buffer.byteLength(String(payload.body || ""), "utf8"),
+    bodyBytes: Buffer.byteLength(validated.body, "utf8"),
     capturedAt: new Date().toISOString(),
   };
 
