@@ -39,13 +39,16 @@ test("extension keeps the largest authenticated Instagram story candidate", asyn
               "highlight:123": {
                 items: [{
                   id: "story-1",
-                  media_type: 1,
+                  media_type: 2,
                   image_versions2: {
                     candidates: [
                       { url: "https://scontent.cdninstagram.com/story-720.jpg", width: 720, height: 1280 },
                       { url: "https://scontent.cdninstagram.com/story-1080.jpg", width: 1080, height: 1920 },
                     ],
                   },
+                  video_versions: [
+                    { url: "https://scontent.cdninstagram.com/story-video-720.mp4", width: 720, height: 1280, bitrate: 800_000 },
+                  ],
                 }],
               },
             },
@@ -60,7 +63,10 @@ test("extension keeps the largest authenticated Instagram story candidate", asyn
 
   const result = await context.capture({}, { reelId: "highlight:123", mediaId: "", username: "" });
   assert.equal(result.structuredMedia.length, 1);
-  assert.equal(result.structuredMedia[0].url, "https://scontent.cdninstagram.com/story-1080.jpg");
-  assert.equal(result.structuredMedia[0].width, 1080);
-  assert.equal(result.structuredMedia[0].height, 1920);
+  assert.equal(result.structuredMedia[0].url, "https://scontent.cdninstagram.com/story-video-720.mp4");
+  assert.equal(result.structuredMedia[0].width, 720);
+  assert.equal(result.structuredMedia[0].height, 1280);
+  assert.equal(result.structuredMedia[0].coverUrl, "https://scontent.cdninstagram.com/story-1080.jpg");
+  assert.equal(result.structuredMedia[0].coverWidth, 1080);
+  assert.equal(result.structuredMedia[0].coverHeight, 1920);
 });

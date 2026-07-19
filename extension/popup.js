@@ -598,6 +598,9 @@ async function collectCurrentPage(options = {}, storyContext = null) {
       const next = {
         url: resource.url,
         previewUrl: preview?.url || image?.url || resource.url,
+        coverUrl: isVideo && image?.url ? image.url : "",
+        coverWidth: isVideo ? Number(image?.width || 0) : 0,
+        coverHeight: isVideo ? Number(image?.height || 0) : 0,
         type: isVideo ? "video" : "image",
         width: resource.width || node?.dimensions?.width || node?.original_width || 0,
         height: resource.height || node?.dimensions?.height || node?.original_height || 0,

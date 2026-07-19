@@ -6,7 +6,7 @@ import {
   parseSrcset,
   preferMediaItem,
   qualityResultScore,
-} from "./media-utils.js";
+} from "./media-utils.js?v=20260719-2";
 
 const MEDIA_EXTENSIONS = /\.(avif|gif|hei[cf]|jpe?g|m3u8?|m4v|mov|mp4|png|webm|webp)(?:$|[?#])/i;
 const VIDEO_EXTENSIONS = /\.(m3u8?|m4v|mov|mp4|webm)(?:$|[?#])/i;
@@ -946,6 +946,9 @@ function collectStructuredMedia(root) {
       items.push({
         url: mediaUrl,
         previewUrl: displayPreviewUrl(thumb),
+        coverUrl: hasPlayableVideo && imageResource?.url ? canonicalMediaUrl(imageResource.url) || imageResource.url : "",
+        coverWidth: hasPlayableVideo ? Number(imageResource?.width || 0) : 0,
+        coverHeight: hasPlayableVideo ? Number(imageResource?.height || 0) : 0,
         type: hasPlayableVideo ? "video" : inferMediaType(mediaUrl),
         width: resource.width || node.dimensions?.width || node.original_width || dimensions.width || 0,
         height: resource.height || node.dimensions?.height || node.original_height || dimensions.height || 0,
@@ -1446,6 +1449,9 @@ function mediaItemFromUrl(url, source, extra = {}) {
   return {
     url: upgraded,
     previewUrl,
+    coverUrl: imagePreviewUrl(extra.coverUrl) ? canonicalMediaUrl(extra.coverUrl) || extra.coverUrl : "",
+    coverWidth: Number(extra.coverWidth || 0),
+    coverHeight: Number(extra.coverHeight || 0),
     type: inferMediaType(upgraded),
     width: Number(extra.width || dimensions.width || 0),
     height: Number(extra.height || dimensions.height || 0),
@@ -1632,6 +1638,9 @@ function collectCapturedStructuredMedia(root) {
       width: value?.width,
       height: value?.height,
       previewUrl: value?.previewUrl,
+      coverUrl: value?.coverUrl,
+      coverWidth: value?.coverWidth,
+      coverHeight: value?.coverHeight,
       shortcode: value?.shortcode,
       carouselIndex: value?.carouselIndex,
       carouselTotal: value?.carouselTotal,
@@ -1810,11 +1819,29 @@ function parseMediaDetailed(raw) {
   const domItems = extractDomMedia(raw);
   const regexItems = extractUrlCandidates(raw);
   const reportRows = [];
+  const structuredVideoCovers = new Set(
+    structured
+      .filter((item) => item.type === "video" && item.coverUrl)
+      .map((item) => canonicalMediaUrl(item.coverUrl) || item.coverUrl),
+  );
+  const withoutDetachedVideoCovers = (items) => items.filter((item) =>
+    item.type === "video" || !structuredVideoCovers.has(canonicalMediaUrl(item.url) || item.url),
+  );
+  const captureItemsWithoutCovers = withoutDetachedVideoCovers(captureItems);
+  const performanceItemsWithoutCovers = withoutDetachedVideoCovers(performanceItems);
+  const domItemsWithoutCovers = withoutDetachedVideoCovers(domItems);
+  const regexItemsWithoutCovers = withoutDetachedVideoCovers(regexItems);
   const structuredShortcodes = new Set(structured.map((item) => item.shortcode).filter(Boolean));
-  const profilePostCovers = captureItems.filter(
+  const profilePostCovers = captureItemsWithoutCovers.filter(
     (item) => item.shortcode && !structuredShortcodes.has(item.shortcode),
   );
-  const completeRawItems = [...structured, ...captureItems, ...performanceItems, ...domItems, ...regexItems];
+  const completeRawItems = [
+    ...structured,
+    ...captureItemsWithoutCovers,
+    ...performanceItemsWithoutCovers,
+    ...domItemsWithoutCovers,
+    ...regexItemsWithoutCovers,
+  ];
   const audioTracks = instagramAudioTrackMap(completeRawItems);
   const completeCandidateItems = filterInstagramAudioTrackItems(completeRawItems);
   const candidateRawItems =
@@ -1822,7 +1849,13 @@ function parseMediaDetailed(raw) {
       ? structured
       : isProfileCapture && structured.length > 0
         ? [...structured, ...profilePostCovers]
-        : [...structured, ...captureItems, ...performanceItems, ...domItems, ...regexItems];
+        : [
+            ...structured,
+            ...captureItemsWithoutCovers,
+            ...performanceItemsWithoutCovers,
+            ...domItemsWithoutCovers,
+            ...regexItemsWithoutCovers,
+          ];
   const candidateItems = filterInstagramAudioTrackItems(candidateRawItems);
   const allItems = sortMediaItems(attachInstagramAudioTracks(dedupeItems(completeCandidateItems), audioTracks));
   const deduped = attachInstagramAudioTracks(dedupeItemsWithReport(candidateItems, reportRows), audioTracks);
@@ -2852,17 +2885,20 @@ function trapViewerFocus(event) {
   }
 }
 
-function configureDownloadLink(download, item, filename) {
-  download.textContent = "Descargar";
-  download.setAttribute("aria-label", `Descargar ${item.type === "video" ? "video" : "imagen"}`);
+function configureDownloadLink(download, item, filename, options = {}) {
+  const mediaUrl = options.url || item.url;
+  const label = options.label || "Descargar";
+  const ariaLabel = options.ariaLabel || `Descargar ${item.type === "video" ? "video" : "imagen"}`;
+  download.textContent = label;
+  download.setAttribute("aria-label", ariaLabel);
 
   if (isStaticPagesMode) {
-    download.href = item.url;
+    download.href = mediaUrl;
     download.removeAttribute("download");
     download.target = "_blank";
     download.rel = "noreferrer";
   } else {
-    download.href = `/api/download?url=${encodeURIComponent(item.url)}&filename=${encodeURIComponent(filename)}`;
+    download.href = `/api/download?url=${encodeURIComponent(mediaUrl)}&filename=${encodeURIComponent(filename)}`;
     download.download = filename;
     download.removeAttribute("target");
     download.removeAttribute("rel");
@@ -2871,6 +2907,18 @@ function configureDownloadLink(download, item, filename) {
   download.addEventListener("click", (event) => {
     event.stopPropagation();
   });
+}
+
+function coverDownloadForItem(item) {
+  if (item.type !== "video") return "";
+  return imagePreviewUrl(item.coverUrl) || imagePreviewUrl(item.previewUrl);
+}
+
+function coverFilenameFor(item, index, coverUrl) {
+  const ext = extensionForItem({ ...item, type: "image", url: coverUrl });
+  const shortcode = item.shortcode ? `-${item.shortcode}` : "";
+  const sequence = carouselIndexForItem(item) || index + 1;
+  return `${item.platform || "media"}${shortcode}-${String(sequence).padStart(2, "0")}-portada.${ext}`;
 }
 
 function itemKey(item) {
@@ -3472,6 +3520,7 @@ function createMediaCard(item, index) {
   const node = elements.template.content.firstElementChild.cloneNode(true);
   const preview = node.querySelector(".preview");
   const download = document.createElement("a");
+  const coverDownload = document.createElement("a");
   const select = document.createElement("button");
   const status = document.createElement("span");
   const error = document.createElement("div");
@@ -3648,6 +3697,16 @@ function createMediaCard(item, index) {
 
   download.className = "download-link";
   configureDownloadLink(download, item, filename);
+  const coverUrl = coverDownloadForItem(item);
+  if (coverUrl) {
+    coverDownload.className = "download-link cover-download-link";
+    configureDownloadLink(coverDownload, item, coverFilenameFor(item, index, coverUrl), {
+      url: coverUrl,
+      label: "Portada",
+      ariaLabel: "Descargar portada del video",
+    });
+    preview.append(coverDownload);
+  }
   preview.append(download);
   return node;
 }

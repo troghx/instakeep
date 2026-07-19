@@ -20,3 +20,8 @@
   for = "/styles.css"
   [headers.values]
     Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/media-utils.js"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
