@@ -7,6 +7,12 @@ import {
   preferMediaItem,
   qualityResultScore,
 } from "./media-utils.js?v=20260719-2";
+import {
+  compareVersions,
+  fetchLatestExtensionRelease,
+  platformName,
+  sendExtensionMessage,
+} from "./extension-client.js?v=20260720-1";
 
 const MEDIA_EXTENSIONS = /\.(avif|gif|hei[cf]|jpe?g|m3u8?|m4v|mov|mp4|png|webm|webp)(?:$|[?#])/i;
 const VIDEO_EXTENSIONS = /\.(m3u8?|m4v|mov|mp4|webm)(?:$|[?#])/i;
@@ -75,6 +81,13 @@ const elements = {
   categoryPopover: document.querySelector("#category-popover"),
   gallerySearch: document.querySelector("#gallery-search"),
   themeToggle: document.querySelector("#theme-toggle"),
+  extensionCenter: document.querySelector("#extension-center"),
+  extensionStatus: document.querySelector("#extension-status"),
+  extensionVersion: document.querySelector("#extension-version"),
+  extensionInstaller: document.querySelector("#extension-installer"),
+  extensionZip: document.querySelector("#extension-zip"),
+  extensionCheck: document.querySelector("#extension-check"),
+  extensionHint: document.querySelector("#extension-hint"),
 };
 
 const THEME_STORAGE_KEY = "instakeep-theme";
@@ -101,6 +114,77 @@ applyTheme(document.documentElement.dataset.theme, { persist: false });
 elements.themeToggle?.addEventListener("click", () => {
   applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 });
+
+const EXTENSION_INSTALL_COMMANDS = {
+  windows: 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://instakeep-troghx.netlify.app/extension/install-windows.ps1 | iex"',
+  macos: "curl -fsSL https://instakeep-troghx.netlify.app/extension/install-macos.command | bash",
+};
+
+let latestExtensionRelease = null;
+
+function setExtensionState(state, status, version = "") {
+  elements.extensionCenter?.setAttribute("data-state", state);
+  if (elements.extensionStatus) elements.extensionStatus.textContent = status;
+  if (elements.extensionVersion) elements.extensionVersion.textContent = version;
+}
+
+async function refreshExtensionStatus({ requestReload = false } = {}) {
+  setExtensionState("checking", "Comprobando…");
+  elements.extensionCheck?.setAttribute("disabled", "");
+  try {
+    latestExtensionRelease = await fetchLatestExtensionRelease();
+    if (elements.extensionZip) elements.extensionZip.href = latestExtensionRelease.downloadUrl;
+    const messageType = requestReload ? "instakeep:check-local-release" : "instakeep:status";
+    try {
+      const installed = await sendExtensionMessage(latestExtensionRelease.extensionId, { type: messageType });
+      const installedVersion = installed.loadedVersion || installed.version || "—";
+      if (installed.reloading) {
+        setExtensionState("updating", "Recargando la actualización…", `${installedVersion} → ${installed.diskVersion}`);
+        setTimeout(() => void refreshExtensionStatus(), 1200);
+      } else if (compareVersions(latestExtensionRelease.version, installedVersion) > 0) {
+        setExtensionState("updating", "Actualización pendiente", `${installedVersion} → ${latestExtensionRelease.version}`);
+      } else {
+        setExtensionState("ready", "Lista y al día", `v${installedVersion}`);
+      }
+    } catch {
+      setExtensionState("missing", "No detectada", `Última: v${latestExtensionRelease.version}`);
+    }
+  } catch {
+    setExtensionState("error", "No pude consultar la versión", "");
+  } finally {
+    elements.extensionCheck?.removeAttribute("disabled");
+  }
+}
+
+elements.extensionInstaller?.addEventListener("click", async () => {
+  const platform = platformName();
+  const command = EXTENSION_INSTALL_COMMANDS[platform];
+  if (!command) {
+    elements.extensionHint.textContent = "Usa el ZIP manual y carga la carpeta desde las extensiones del navegador.";
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(command);
+    elements.extensionInstaller.textContent = "Copiado";
+    elements.extensionHint.textContent = platform === "windows"
+      ? "Pégalo una vez en PowerShell."
+      : "Pégalo una vez en Terminal.";
+    setTimeout(() => { elements.extensionInstaller.textContent = "Copiar instalador"; }, 1800);
+  } catch {
+    elements.extensionHint.textContent = command;
+  }
+});
+
+elements.extensionCheck?.addEventListener("click", () => void refreshExtensionStatus({ requestReload: true }));
+document.addEventListener("click", (event) => {
+  if (elements.extensionCenter?.open && !elements.extensionCenter.contains(event.target)) {
+    elements.extensionCenter.open = false;
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && elements.extensionCenter?.open) elements.extensionCenter.open = false;
+});
+void refreshExtensionStatus();
 
 const GALLERY_VIRTUALIZE_AT = 96;
 const GALLERY_OVERSCAN_ROWS = 3;

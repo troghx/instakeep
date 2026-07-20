@@ -52,14 +52,16 @@ Flujos soportados:
 
 La descarga y la prueba de calidad usan un proxy local o Netlify Function que solo acepta URLs publicas `https` de imagen/video. El backend rechaza hosts locales o privados.
 
-## Companion opcional
+## Extensión entre dispositivos
 
-Carga `extension/` como extension sin empaquetar en Chrome/Edge:
+En la app abre **Extensión → Copiar instalador** y ejecuta el comando una vez en cada equipo. El instalador:
 
-1. Abre `chrome://extensions` o `edge://extensions`.
-2. Activa `Developer mode`.
-3. Usa `Load unpacked` y selecciona la carpeta `extension`.
-4. En la pagina social que quieras procesar, pulsa el icono de la extension y luego `Captura profunda con scroll` si hay muchas fotos/videos.
+1. Guarda la extensión en una ruta estable.
+2. Copia esa ruta al portapapeles para cargarla desde `brave://extensions` con **Developer mode → Load unpacked**.
+3. Revisa Netlify cada 15 minutos, valida el hash SHA-256 y actualiza los archivos.
+4. La extensión detecta el cambio y se recarga sola.
+
+La carga manual se hace sólo la primera vez por dispositivo. También hay un ZIP en la app como respaldo. Chrome/Edge pueden usar el mismo folder desde su propia página de extensiones.
 
 La extension captura HTML visible y URLs de recursos de la pestana solo cuando pulsas el boton. La captura profunda baja por la pagina para disparar lazy-loading antes de enviar los recursos vistos.
 

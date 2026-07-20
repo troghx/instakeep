@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "name": "Instakeep Companion",
+  "version": "0.2.0",
+  "extensionId": "pjjnpfmcmajlggbmhhbabhnikpeolhjn",
+  "sha256": "512d92b9b11df47b073629cdb92e01bf620c6a640e1b322a7ea6a6fd4ee0e0de",
+  "size": 11909,
+  "files": [
+    "manifest.json",
+    "media-utils.js",
+    "popup.html",
+    "popup.js",
+    "release.json",
+    "updater.js"
+  ],
+  "downloadUrl": "/extension/instakeep-extension.zip",
+  "installers": {
+    "windows": "/extension/install-windows.ps1",
+    "macos": "/extension/install-macos.command"
+  }
+}

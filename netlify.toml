@@ -1,4 +1,5 @@
 [build]
+  command = "npm run build:extension"
   publish = "public"
 
 [functions]
@@ -25,3 +26,13 @@
   for = "/media-utils.js"
   [headers.values]
     Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/extension/latest.json"
+  [headers.values]
+    Cache-Control = "no-store"
+
+[[headers]]
+  for = "/extension/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
