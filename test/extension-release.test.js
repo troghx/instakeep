@@ -40,6 +40,23 @@ test("release builder emits a versioned ZIP and latest metadata", async () => {
   assert.ok(latest.files.includes("updater.js"));
 });
 
+test("release package is deterministic across builds", async () => {
+  const moduleUrl = pathToFileURL(path.join(rootDir, "scripts/build-extension-release.mjs"));
+  const { buildExtensionRelease } = await import(`${moduleUrl.href}?deterministic=${Date.now()}`);
+  const firstOutput = mkdtempSync(path.join(os.tmpdir(), "instakeep-release-first-"));
+  const secondOutput = mkdtempSync(path.join(os.tmpdir(), "instakeep-release-second-"));
+
+  const first = await buildExtensionRelease({ rootDir, outputDir: firstOutput });
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  const second = await buildExtensionRelease({ rootDir, outputDir: secondOutput });
+
+  assert.equal(first.sha256, second.sha256);
+  assert.deepEqual(
+    readFileSync(path.join(firstOutput, "instakeep-extension.zip")),
+    readFileSync(path.join(secondOutput, "instakeep-extension.zip")),
+  );
+});
+
 test("manifest exposes a fixed ID, updater worker and trusted app origins", () => {
   const manifest = JSON.parse(readFileSync(path.join(rootDir, "extension/manifest.json"), "utf8"));
 

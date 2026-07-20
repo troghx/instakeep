@@ -6,6 +6,7 @@ import AdmZip from "adm-zip";
 
 const currentFile = fileURLToPath(import.meta.url);
 const defaultRootDir = path.resolve(path.dirname(currentFile), "..");
+const deterministicZipTime = new Date("2000-01-01T00:00:00.000Z");
 
 async function listFiles(directory, baseDirectory = directory) {
   const entries = await readdir(directory, { withFileTypes: true });
@@ -41,6 +42,7 @@ export async function buildExtensionRelease({ rootDir = defaultRootDir, outputDi
   const zip = new AdmZip();
   for (const relativePath of files) {
     zip.addFile(relativePath, await readFile(path.join(extensionDir, relativePath)));
+    zip.getEntry(relativePath).header.time = deterministicZipTime;
   }
 
   await mkdir(outputDir, { recursive: true });
