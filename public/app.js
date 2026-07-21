@@ -2,11 +2,12 @@ import {
   appendCategoryButtonContent,
   instagramMediaMetadata,
   instagramTrackType,
+  isSignedMetaMediaUrl,
   mediaIdentity,
   parseSrcset,
   preferMediaItem,
   qualityResultScore,
-} from "./media-utils.js?v=20260719-2";
+} from "./media-utils.js?v=20260721-1";
 import {
   compareVersions,
   fetchLatestExtensionRelease,
@@ -360,6 +361,9 @@ function normalizeInstagramPreviewUrl(value) {
     ) {
       return normalized;
     }
+    // Meta CDN URLs are signed. Changing stp/path sizing keeps the old signature
+    // and turns an otherwise valid image into a 403 response.
+    if (isSignedMetaMediaUrl(normalized)) return normalized;
 
     let changed = false;
     const previewSize = `${PREVIEW_MAX_DIMENSION}x${PREVIEW_MAX_DIMENSION}`;
@@ -440,15 +444,6 @@ function hostMatches(hostname, root) {
 
 function isKnownMediaHost(hostname) {
   return KNOWN_MEDIA_HOSTS.some((root) => hostMatches(hostname, root)) || isOnlyFansMediaHost(hostname);
-}
-
-function isInstagramCdnUrl(value) {
-  try {
-    const url = new URL(value);
-    return hostMatches(url.hostname, "cdninstagram.com") || hostMatches(url.hostname, "fbcdn.net");
-  } catch {
-    return false;
-  }
 }
 
 function isOnlyFansMediaHost(hostname) {
@@ -3690,7 +3685,6 @@ function createMediaCard(item, index) {
     if (
       item.type === "image" &&
       fallbackSrc &&
-      !isInstagramCdnUrl(fallbackSrc) &&
       !failedGalleryMediaSources.has(fallbackSrc) &&
       media.dataset.triedFallback !== "true" &&
       media.getAttribute("src") !== fallbackSrc

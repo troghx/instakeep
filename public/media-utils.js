@@ -45,6 +45,18 @@ export function instagramTrackType(value) {
   return /(?:audio|heaac|aac)/i.test(tag) ? "audio" : "video";
 }
 
+export function isSignedMetaMediaUrl(value) {
+  try {
+    const url = new URL(String(value || ""));
+    const hostname = url.hostname.toLowerCase();
+    const isMetaCdn = hostname === "fbcdn.net" || hostname.endsWith(".fbcdn.net") ||
+      hostname === "cdninstagram.com" || hostname.endsWith(".cdninstagram.com");
+    return isMetaCdn && url.searchParams.has("oh");
+  } catch {
+    return false;
+  }
+}
+
 export function mediaIdentity(value) {
   const normalized = String(value || "").trim();
   if (!normalized) return "";

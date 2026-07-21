@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { instagramStoryContext, instagramTrackType, mediaIdentity, parseSrcset, preferMediaItem, qualityResultScore } from "../public/media-utils.js";
+import { instagramStoryContext, instagramTrackType, isSignedMetaMediaUrl, mediaIdentity, parseSrcset, preferMediaItem, qualityResultScore } from "../public/media-utils.js";
 
 test("parseSrcset keeps width descriptors", () => {
   assert.deepEqual(parseSrcset("a.jpg 640w, b.jpg 1440w"), [
@@ -23,6 +23,12 @@ test("Instagram story URLs resolve to authenticated reel requests", () => {
 });
 test("Instagram variants share an identity", () => {
   assert.equal(mediaIdentity("https://a.fbcdn.net/x?ig_cache_key=ABC&stp=s640"), mediaIdentity("https://b.fbcdn.net/y?stp=s1440&ig_cache_key=ABC"));
+});
+test("signed Meta CDN URLs are detected before mutating preview parameters", () => {
+  assert.equal(isSignedMetaMediaUrl("https://scontent.cdninstagram.com/image.jpg?stp=p750x750&oh=signed-value&oe=123"), true);
+  assert.equal(isSignedMetaMediaUrl("https://video.fbcdn.net/video.mp4?oh=signed-value"), true);
+  assert.equal(isSignedMetaMediaUrl("https://scontent.cdninstagram.com/image.jpg?stp=p750x750"), false);
+  assert.equal(isSignedMetaMediaUrl("https://example.com/image.jpg?oh=unrelated"), false);
 });
 test("Instagram video encodes share an identity by asset metadata", () => {
   const metadata = Buffer.from(JSON.stringify({ xpv_asset_id: 123456, vencode_tag: "variant-a" })).toString("base64");
