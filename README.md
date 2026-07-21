@@ -54,14 +54,16 @@ La descarga y la prueba de calidad usan un proxy local o Netlify Function que so
 
 ## Extensión entre dispositivos
 
-En la app abre **Extensión → Copiar instalador** y ejecuta el comando una vez en cada equipo. El instalador:
+En la app abre **Extensión → Actualizar extensión** y ejecuta el comando cuando quieras instalar o actualizar. El comando:
 
 1. Guarda la extensión en una ruta estable.
 2. Copia esa ruta al portapapeles para cargarla desde `brave://extensions` con **Developer mode → Load unpacked**.
-3. Revisa Netlify cada 15 minutos, valida el hash SHA-256 y actualiza los archivos.
-4. La extensión detecta el cambio y se recarga sola.
+3. Valida el hash SHA-256 y reemplaza los archivos una sola vez.
+4. Elimina tareas programadas de versiones anteriores. No deja procesos ni actualizadores del sistema en segundo plano.
 
-La carga manual se hace sólo la primera vez por dispositivo. También hay un ZIP en la app como respaldo. Chrome/Edge pueden usar el mismo folder desde su propia página de extensiones.
+Al terminar, vuelve a la app y pulsa **Comprobar** para recargar la versión instalada.
+
+La carga manual se hace sólo la primera vez por dispositivo. También hay un ZIP en la app como respaldo. Chrome/Edge pueden usar el mismo folder desde su propia página de extensiones. Los navegadores no permiten que una web sobrescriba una extensión unpacked por sí sola, por eso la app copia un comando de actualización puntual en vez de mantener un updater residente.
 
 La extension captura HTML visible y URLs de recursos de la pestana solo cuando pulsas el boton. La captura profunda baja por la pagina para disparar lazy-loading antes de enviar los recursos vistos.
 

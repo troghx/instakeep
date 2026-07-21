@@ -115,7 +115,7 @@ elements.themeToggle?.addEventListener("click", () => {
   applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 });
 
-const EXTENSION_INSTALL_COMMANDS = {
+const EXTENSION_UPDATE_COMMANDS = {
   windows: 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://instakeep-troghx.netlify.app/extension/install-windows.ps1 | iex"',
   macos: "curl -fsSL https://instakeep-troghx.netlify.app/extension/install-macos.command | bash",
 };
@@ -158,18 +158,18 @@ async function refreshExtensionStatus({ requestReload = false } = {}) {
 
 elements.extensionInstaller?.addEventListener("click", async () => {
   const platform = platformName();
-  const command = EXTENSION_INSTALL_COMMANDS[platform];
+  const command = EXTENSION_UPDATE_COMMANDS[platform];
   if (!command) {
     elements.extensionHint.textContent = "Usa el ZIP manual y carga la carpeta desde las extensiones del navegador.";
     return;
   }
   try {
     await navigator.clipboard.writeText(command);
-    elements.extensionInstaller.textContent = "Copiado";
+    elements.extensionInstaller.textContent = "Comando copiado";
     elements.extensionHint.textContent = platform === "windows"
-      ? "Pégalo una vez en PowerShell."
-      : "Pégalo una vez en Terminal.";
-    setTimeout(() => { elements.extensionInstaller.textContent = "Copiar instalador"; }, 1800);
+      ? "Pégalo en PowerShell para actualizar una vez. No instala tareas."
+      : "Pégalo en Terminal para actualizar una vez. No instala tareas.";
+    setTimeout(() => { elements.extensionInstaller.textContent = "Actualizar extensión"; }, 1800);
   } catch {
     elements.extensionHint.textContent = command;
   }

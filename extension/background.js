@@ -1,6 +1,4 @@
 const RELEASE_FILE = "release.json";
-const CHECK_ALARM = "instakeep-local-release-check";
-const CHECK_PERIOD_MINUTES = 0.5;
 
 export function compareVersions(left, right) {
   const leftParts = String(left || "").split(".").map((part) => Number.parseInt(part, 10) || 0);
@@ -34,24 +32,6 @@ async function checkLocalRelease() {
   }
 }
 
-function ensureAlarm() {
-  chrome.alarms.create(CHECK_ALARM, { periodInMinutes: CHECK_PERIOD_MINUTES });
-}
-
-chrome.runtime.onInstalled.addListener(() => {
-  ensureAlarm();
-  void checkLocalRelease();
-});
-
-chrome.runtime.onStartup.addListener(() => {
-  ensureAlarm();
-  void checkLocalRelease();
-});
-
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === CHECK_ALARM) void checkLocalRelease();
-});
-
 chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
   if (message?.type === "instakeep:status") {
     sendResponse({
@@ -68,8 +48,11 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     return true;
   }
 
+  if (message?.type === "instakeep:reload") {
+    sendResponse({ ok: true, reloading: true, version: chrome.runtime.getManifest().version });
+    setTimeout(() => chrome.runtime.reload(), 50);
+    return false;
+  }
+
   return false;
 });
-
-ensureAlarm();
-void checkLocalRelease();

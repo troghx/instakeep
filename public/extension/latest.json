@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
   "name": "Instakeep Companion",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "extensionId": "pjjnpfmcmajlggbmhhbabhnikpeolhjn",
-  "sha256": "d487f3cb709f6c008e772d74973ecade083e85becfa2a635b42dfa253a9cc422",
-  "size": 11909,
+  "sha256": "f8b5e48dedc53a9a044541e8f9fe8c0da72824b63ab2ae48d89eccc20d60b657",
+  "size": 11865,
   "files": [
+    "background.js",
     "manifest.json",
     "media-utils.js",
     "popup.html",
     "popup.js",
-    "release.json",
-    "updater.js"
+    "release.json"
   ],
   "downloadUrl": "/extension/instakeep-extension.zip",
   "installers": {

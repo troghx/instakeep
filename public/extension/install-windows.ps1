@@ -1,26 +1,19 @@
-param([switch]$Quiet, [switch]$SkipSchedule)
+param([switch]$Quiet)
 
 $ErrorActionPreference = "Stop"
 $BaseUrl = if ($env:INSTAKEEP_BASE_URL) { $env:INSTAKEEP_BASE_URL.TrimEnd("/") } else { "https://instakeep-troghx.netlify.app/extension" }
 $InstakeepRoot = if ($env:INSTAKEEP_ROOT) { $env:INSTAKEEP_ROOT } else { Join-Path $env:LOCALAPPDATA "Instakeep" }
 $ExtensionRoot = Join-Path $InstakeepRoot "Extension"
 $UpdaterRoot = Join-Path $InstakeepRoot "Updater"
-$UpdaterScript = Join-Path $UpdaterRoot "install-windows.ps1"
 $TaskName = "Instakeep Extension Update"
 
 function Write-Step([string]$Message) {
   if (-not $Quiet) { Write-Host "[Instakeep] $Message" -ForegroundColor Cyan }
 }
 
-function Install-Updater {
-  New-Item -ItemType Directory -Force -Path $UpdaterRoot | Out-Null
-  Invoke-WebRequest "$BaseUrl/install-windows.ps1?t=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" -UseBasicParsing -OutFile "$UpdaterScript.next"
-  Move-Item -Force "$UpdaterScript.next" $UpdaterScript
-
-  if (-not $SkipSchedule) {
-    $TaskCommand = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$UpdaterScript`" -Quiet"
-    & schtasks.exe /Create /F /SC MINUTE /MO 15 /TN $TaskName /TR $TaskCommand | Out-Null
-  }
+function Remove-LegacyUpdater {
+  & schtasks.exe /Delete /F /TN $TaskName 2>$null | Out-Null
+  if (Test-Path $UpdaterRoot) { Remove-Item -LiteralPath $UpdaterRoot -Recurse -Force }
 }
 
 function Read-InstalledVersion {
@@ -71,24 +64,26 @@ function Update-Extension {
       throw
     }
 
-    Write-Step "Actualizada a v$($Latest.version). Brave la recargara automaticamente."
+    Write-Step "Actualizada a v$($Latest.version). Vuelve a Instakeep y pulsa Comprobar."
     return $true
   } finally {
     if (Test-Path $TempRoot) { Remove-Item -Recurse -Force $TempRoot }
   }
 }
 
-Install-Updater
+Remove-LegacyUpdater
+$WasInstalled = Test-Path (Join-Path $ExtensionRoot "manifest.json")
 $Changed = Update-Extension
 
 if (-not $Quiet) {
-  Set-Clipboard -Value $ExtensionRoot
-  Write-Host ""
-  Write-Host "Carpeta copiada al portapapeles:" -ForegroundColor Green
-  Write-Host $ExtensionRoot
-  Write-Host "Abre brave://extensions, activa Developer mode y usa Load unpacked una sola vez." -ForegroundColor Yellow
-  if (Test-Path (Join-Path $ExtensionRoot "manifest.json")) {
+  if (-not $WasInstalled) {
+    Set-Clipboard -Value $ExtensionRoot
+    Write-Host ""
+    Write-Host "Carpeta copiada al portapapeles:" -ForegroundColor Green
+    Write-Host $ExtensionRoot
+    Write-Host "Abre brave://extensions, activa Developer mode y usa Load unpacked una sola vez." -ForegroundColor Yellow
     Start-Process explorer.exe -ArgumentList "/select,`"$(Join-Path $ExtensionRoot 'manifest.json')`""
+  } elseif ($Changed) {
+    Write-Host "Actualizacion instalada. Vuelve a Instakeep y pulsa Comprobar." -ForegroundColor Green
   }
-  Read-Host "Presiona Enter para cerrar"
 }

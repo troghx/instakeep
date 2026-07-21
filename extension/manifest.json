@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Media Local Gallery Companion",
-  "version": "0.2.0",
-  "version_name": "0.2.0 private auto-update",
+  "version": "0.2.1",
+  "version_name": "0.2.1 manual update",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArV8qAqCN/WW6ET1UaXiAaOQmJMX+c+yqFrfY/oTf2UtRWC+6oXlmd9nA3FUrBjlxeAu98ckIuck3zu8+V3ABndnJsvxq6wLw3f7wtVK18OWadPc8j1DQk3rsW1Wv5+zBLd1mTkLhNU/4bbDech8eQt3i0q3UrthWT6CBfPtZQej0edQlynjdq3umMGz9/XOUro9gHvr2j4dqTTxTAb1RGZpkkz+JNvUwsg3PExOVwYfHtkhEq72MlPZ9ZNWjk+IBolqOPzX1Sudc17DodrQv9x+KCi2H16tnrUGpQgEGfp04uyUJKAPmixxNo1dA0JK9sdjtx/L9LG5T+Bueq4LyfQIDAQAB",
   "description": "Captures the current tab media/JSON/resource URLs and sends them to Media Local Gallery local or Netlify app.",
-  "permissions": ["activeTab", "alarms", "scripting", "storage", "tabs"],
+  "permissions": ["activeTab", "scripting", "storage", "tabs"],
   "host_permissions": [
     "http://127.0.0.1:5177/*",
     "http://localhost:5177/*",
@@ -17,7 +17,7 @@
     "default_popup": "popup.html"
   },
   "background": {
-    "service_worker": "updater.js",
+    "service_worker": "background.js",
     "type": "module"
   },
   "externally_connectable": {
