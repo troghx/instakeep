@@ -1,6 +1,17 @@
-# Media Local Gallery
+# Instakeep — Media Local Gallery
 
 Webapp local para extraer una galeria de imagenes/videos desde HTML, JSON, source o URLs directas que el usuario ya puede ver en su navegador.
+
+Instakeep prioriza el flujo local y no necesita credenciales del usuario. La app tambien puede usar una capa cloud opcional en Netlify para capturas compactas y descargas publicas.
+
+## Estado
+
+Proyecto activo y usable. Las pruebas se ejecutan con:
+
+```bash
+npm install
+npm test
+```
 
 ## Demo en GitHub Pages
 
@@ -73,3 +84,7 @@ La extension captura HTML visible y URLs de recursos de la pestana solo cuando p
 - No lee cookies del navegador.
 - En modo local no sube capturas a terceros; envia datos solo a `http://127.0.0.1:5177`. En modo Netlify, la captura compacta pasa por Netlify Functions/Blobs.
 - No rompe DRM ni descarga streams protegidos. HLS cifrado se rechaza; YouTube y plataformas similares pueden exponer solo thumbnails/embeds, no archivos originales descargables.
+
+## Open source
+
+Instakeep se distribuye bajo la licencia MIT. Consulta `CONTRIBUTING.md` antes de abrir un pull request y `SECURITY.md` para reportar vulnerabilidades sin publicar datos sensibles.
