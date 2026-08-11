@@ -3,8 +3,8 @@
   "name": "Instakeep Companion",
   "version": "0.2.1",
   "extensionId": "pjjnpfmcmajlggbmhhbabhnikpeolhjn",
-  "sha256": "f8b5e48dedc53a9a044541e8f9fe8c0da72824b63ab2ae48d89eccc20d60b657",
-  "size": 11865,
+  "sha256": "c1c7d0a023c81b5cee584f54a54b7364579e72b4f4e9a3ba9f5b23eca700585e",
+  "size": 11782,
   "files": [
     "background.js",
     "manifest.json",
