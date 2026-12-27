@@ -32,7 +32,7 @@ test("release builder emits a versioned ZIP and latest metadata", async () => {
   const latest = JSON.parse(readFileSync(path.join(outputDir, "latest.json"), "utf8"));
   const zip = readFileSync(path.join(outputDir, "instakeep-extension.zip"));
 
-  assert.equal(latest.version, "0.3.4");
+  assert.equal(latest.version, "0.3.5");
   assert.equal(latest.extensionId, release.extensionId);
   assert.match(latest.sha256, /^[a-f0-9]{64}$/);
   assert.equal(latest.size, zip.byteLength);
@@ -72,7 +72,7 @@ test("release package is deterministic across builds", async () => {
 test("manifest exposes a fixed ID, reload worker and trusted app origins", () => {
   const manifest = JSON.parse(readFileSync(path.join(rootDir, "extension/manifest.json"), "utf8"));
 
-  assert.equal(manifest.version, "0.3.4");
+  assert.equal(manifest.version, "0.3.5");
   assert.match(manifest.key, /^[A-Za-z0-9+/=]+$/);
   assert.equal(manifest.background?.service_worker, "background.js");
   assert.equal(manifest.permissions.includes("alarms"), false);

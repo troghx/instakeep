@@ -18,6 +18,7 @@ import {
   platformName,
   sendExtensionMessage,
 } from "./extension-client.js";
+import { mergeTracks } from "./mp4.js";
 import { joinParts, zipDownloads } from "./zip.js";
 
 const MEDIA_EXTENSIONS = /\.(avif|gif|hei[cf]|jpe?g|m3u8?|m4v|mov|mp4|png|webm|webp)(?:$|[?#])/i;
@@ -817,7 +818,7 @@ function instagramShortcodeFromUrl(value) {
   try {
     const url = new URL(value);
     if (!hostMatches(url.hostname, "instagram.com")) return "";
-    const match = url.pathname.match(/\/(?:[^/]+\/)?(?:p|reel|tv)\/([A-Za-z0-9_-]+)/i);
+    const match = url.pathname.match(/\/(?:[^/]+\/)?(?:p|reels?|tv)\/(?!audio\/)([A-Za-z0-9_-]+)/i);
     return match?.[1] || "";
   } catch {
     return "";
@@ -1340,7 +1341,7 @@ function filterCaptureResourceNoise(items, rows, captureContext) {
   });
 }
 
-const DUPLICATE_METADATA = ["caption", "shortcode", "carouselIndex", "carouselTotal", "category", "coverUrl", "coverWidth", "coverHeight"];
+const DUPLICATE_METADATA = ["caption", "shortcode", "carouselIndex", "carouselTotal", "category", "coverUrl", "coverWidth", "coverHeight", "hd"];
 
 function bestPreviewUrl(...values) {
   const score = (value) => {
@@ -1572,6 +1573,7 @@ function mediaItemFromUrl(url, source, extra = {}) {
     coverUrl: imagePreviewUrl(extra.coverUrl) ? canonicalMediaUrl(extra.coverUrl) || extra.coverUrl : "",
     coverWidth: Number(extra.coverWidth || 0),
     coverHeight: Number(extra.coverHeight || 0),
+    hd: /^https:/i.test(extra.hd?.url || "") ? extra.hd : null,
     type: inferMediaType(upgraded),
     width: Number(extra.width || dimensions.width || 0),
     height: Number(extra.height || dimensions.height || 0),
@@ -1762,6 +1764,7 @@ function collectCapturedStructuredMedia(root) {
       coverUrl: value?.coverUrl,
       coverWidth: value?.coverWidth,
       coverHeight: value?.coverHeight,
+      hd: value?.hd,
       shortcode: value?.shortcode,
       carouselIndex: value?.carouselIndex,
       carouselTotal: value?.carouselTotal,
@@ -2676,14 +2679,40 @@ async function fetchDownloadBlob({ url, filename }) {
   return { blob, filename: filename.replace(/\.m3u8?$/i, hlsExtension) };
 }
 
-async function downloadHls(url, requestedName) {
+// Arma la mayor resolución uniendo imagen y sonido, y comprueba que se pueda reproducir antes de entregarla.
+async function buildHdBlob({ url, audioUrl, width, height }, filename) {
+  const files = await Promise.all([url, audioUrl].filter(Boolean).map(async (track) => {
+    const { blob } = await fetchDownloadBlob({ url: track, filename });
+    return new Uint8Array(await blob.arrayBuffer());
+  }));
+  const blob = mergeTracks(files);
+  const objectUrl = URL.createObjectURL(blob);
+  const probe = await probeVideoDimensions(objectUrl);
+  URL.revokeObjectURL(objectUrl);
+  if (!probe.ok || probe.width !== width) throw new Error("el video unido no se puede reproducir");
+  return { blob, filename: filename.replace(/(\.\w+)$/, `-${Math.min(width, height)}p$1`), hd: true };
+}
+
+// Si la mejor versión no se puede armar, entrega el archivo de siempre.
+async function fetchBestBlob({ hd, ...file }) {
+  if (hd) {
+    try {
+      return await buildHdBlob(hd, file.filename);
+    } catch (error) {
+      console.warn("Sin versión HD, bajo la normal:", error);
+    }
+  }
+  return fetchDownloadBlob(file);
+}
+
+async function downloadVideo(url, requestedName, hd = null) {
   setMessage("Bajando y uniendo el video...");
   try {
-    const { blob, filename } = await fetchDownloadBlob({ url, filename: requestedName });
+    const { blob, filename, hd: isHd } = await fetchBestBlob({ url, filename: requestedName, hd });
     const objectUrl = URL.createObjectURL(blob);
     clickDownloadLink(objectUrl, filename);
     setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
-    setMessage(`Video listo: ${filename}.`);
+    setMessage(`Video listo: ${filename}.${hd && !isHd ? " La mejor versión no se pudo armar; es la normal." : ""}`);
   } catch (error) {
     setMessage(`No pude descargar el video: ${error.message}`, true);
   }
@@ -3119,9 +3148,10 @@ function configureDownloadLink(download, item, filename, options = {}) {
 
   download.addEventListener("click", (event) => {
     event.stopPropagation();
-    if (isStaticPagesMode || isLocalServerMode || !/\.m3u8?(?:$|[?#])/i.test(mediaUrl)) return;
+    const joinsHls = !isLocalServerMode && /\.m3u8?(?:$|[?#])/i.test(mediaUrl);
+    if (isStaticPagesMode || (!joinsHls && !options.hd)) return;
     event.preventDefault();
-    void downloadHls(mediaUrl, filename);
+    void downloadVideo(mediaUrl, filename, options.hd);
   });
 }
 
@@ -3161,7 +3191,7 @@ function itemOrientation(item) {
 
 function itemStatusLabel(item) {
   if (item.loadError) return "Fallo carga";
-  const { width, height } = itemDimensions(item);
+  const { width, height } = item.hd || itemDimensions(item);
   const parts = [];
   parts.push(item.type === "video" ? "Video" : "Foto");
   if (isHighResolutionItem(item)) parts.push("HD");
@@ -3922,7 +3952,18 @@ function createMediaCard(item, index) {
   preview.append(error);
 
   download.className = "download-link";
-  configureDownloadLink(download, item, filename);
+  configureDownloadLink(download, item, filename, { hd: item.hd });
+  if (item.hd && !isStaticPagesMode) {
+    const compatible = document.createElement("a");
+    const { width, height } = itemDimensions(item);
+    compatible.className = "download-link compatible-download-link";
+    configureDownloadLink(compatible, item, filename, {
+      label: `${Math.min(width, height)}p`,
+      ariaLabel: "Descargar la versión normal, que abre en cualquier reproductor",
+    });
+    compatible.title = "Versión normal: abre en cualquier reproductor";
+    preview.append(compatible);
+  }
   const coverUrl = coverDownloadForItem(item);
   if (coverUrl) {
     coverDownload.className = "download-link cover-download-link";
@@ -4440,10 +4481,15 @@ elements.downloadLarge.addEventListener("click", async () => {
 
   try {
     setMessage(`Bajando ${zipItems.length} elemento(s)${selectedCount ? " seleccionados" : " visibles"}...`);
-    const files = zipItems.map((item, index) => ({ url: item.url, filename: filenameFor(item, index) }));
+    const files = zipItems.map((item, index) => ({ url: item.url, filename: filenameFor(item, index), hd: item.hd }));
     const stamp = new Date().toISOString().slice(0, 10);
+    let withoutHd = 0;
     const { downloaded, failures, parts } = await zipDownloads(files, {
-      fetchBlob: fetchDownloadBlob,
+      async fetchBlob(file) {
+        const result = await fetchBestBlob(file);
+        if (file.hd && !result.hd) withoutHd += 1;
+        return result;
+      },
       onProgress: (done, total) => setMessage(`Armando ZIP... ${done}/${total}`),
       onPart(blob, part) {
         const objectUrl = URL.createObjectURL(blob);
@@ -4454,7 +4500,7 @@ elements.downloadLarge.addEventListener("click", async () => {
     setMessage(
       downloaded === 0
         ? "Ningún archivo respondió. Los enlaces de la captura pueden haber vencido: vuelve a capturar."
-        : `ZIP listo con ${downloaded} elemento(s)${parts > 1 ? ` en ${parts} partes` : ""}.${failures.length ? ` ${failures.length} fallaron; la lista va dentro.` : ""}`,
+        : `ZIP listo con ${downloaded} elemento(s)${parts > 1 ? ` en ${parts} partes` : ""}.${failures.length ? ` ${failures.length} fallaron; la lista va dentro.` : ""}${withoutHd ? ` ${withoutHd} video(s) van en versión normal porque la mejor no se pudo armar.` : ""}`,
       downloaded === 0,
     );
   } catch (error) {

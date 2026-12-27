@@ -323,7 +323,7 @@ async function collectCurrentPage(options = {}, storyContext = null) {
 
   const instagramShortcodeFromLocation = () => {
     if (!/instagram\.com$/i.test(location.hostname) && !/\.instagram\.com$/i.test(location.hostname)) return "";
-    return location.pathname.match(/\/(?:[^/]+\/)?(?:p|reel|tv)\/([A-Za-z0-9_-]+)/i)?.[1] || "";
+    return location.pathname.match(/\/(?:[^/]+\/)?(?:p|reels?|tv)\/(?!audio\/)([A-Za-z0-9_-]+)/i)?.[1] || "";
   };
 
   const getInstagramSection = () => {
@@ -396,6 +396,26 @@ async function collectCurrentPage(options = {}, storyContext = null) {
       .filter((item) => /^https?:\/\//i.test(item.url))
       .filter((item) => !mediaType || (mediaType === "video" ? /\.(m3u8?|m4v|mov|mp4|webm)(?:$|[?#])/i.test(item.url) || /video/i.test(item.url) : !/\.mp4|video/i.test(item.url)))
       .sort((a, b) => structuredPreviewScore(b) - structuredPreviewScore(a) || a.width * a.height - b.width * b.height)[0];
+  };
+
+  // Instagram guarda la mayor resolución con imagen y sonido separados; la app los une al descargar.
+  const instagramHdVideo = (node, resource) => {
+    if (!node?.video_dash_manifest) return null;
+    const tracks = [...new DOMParser().parseFromString(node.video_dash_manifest, "text/xml").querySelectorAll("Representation")]
+      .map((track) => ({
+        url: track.querySelector("BaseURL")?.textContent.trim() || "",
+        mime: track.getAttribute("mimeType") || track.parentNode.getAttribute("mimeType") || "",
+        width: Number(track.getAttribute("width") || 0),
+        height: Number(track.getAttribute("height") || 0),
+        bandwidth: Number(track.getAttribute("bandwidth") || 0),
+      }))
+      .filter((track) => /^https:/i.test(track.url))
+      .sort((a, b) => b.width * b.height - a.width * a.height || b.bandwidth - a.bandwidth);
+    const video = tracks.find((track) => track.mime.startsWith("video/"));
+    const audio = tracks.find((track) => track.mime.startsWith("audio/"));
+    if (!video || video.width * video.height <= resource.width * resource.height) return null;
+    if (!audio && node.has_audio !== false) return null;
+    return { url: video.url, audioUrl: audio?.url || "", width: video.width, height: video.height };
   };
 
   const postShortcodeFromUrl = (value) => {
@@ -668,6 +688,7 @@ async function collectCurrentPage(options = {}, storyContext = null) {
         coverUrl: isVideo && image?.url ? image.url : "",
         coverWidth: isVideo ? Number(image?.width || 0) : 0,
         coverHeight: isVideo ? Number(image?.height || 0) : 0,
+        hd: isVideo && video ? instagramHdVideo(node, resource) : null,
         type: isVideo ? "video" : "image",
         width: resource.width || node?.dimensions?.width || node?.original_width || 0,
         height: resource.height || node?.dimensions?.height || node?.original_height || 0,
@@ -768,14 +789,17 @@ async function collectCurrentPage(options = {}, storyContext = null) {
     }
 
     // Instagram no siempre entrega el feed del perfil (404): lo que falte se pide publicación por publicación.
-    const missingShortcodes = [...pendingShortcodes];
+    // La publicación abierta también: al llegar navegando, la página no trae sus datos.
+    const missingShortcodes = [...new Set([...(activeShortcode ? [activeShortcode] : []), ...pendingShortcodes])];
     let consecutiveFailures = 0;
     for (let index = 0; index < missingShortcodes.length && consecutiveFailures < 12; index += 6) {
       const posts = await Promise.all(missingShortcodes.slice(index, index + 6).map(fetchInstagramPostItem));
       posts.forEach((item, offset) => {
         const shortcode = missingShortcodes[index + offset];
         consecutiveFailures = item ? 0 : consecutiveFailures + 1;
-        if (item && pendingShortcodes.delete(shortcode)) walk(item, { shortcode });
+        if (!item) return;
+        pendingShortcodes.delete(shortcode);
+        walk(item, { shortcode });
       });
     }
 

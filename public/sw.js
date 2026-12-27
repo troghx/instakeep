@@ -1,6 +1,6 @@
 // La versión la escribe scripts/stamp-service-worker.mjs: cambia sólo cuando cambia algún archivo.
-const VERSION = "c29fbb825f1d";
-const ASSETS = ["./", "./app.js", "./extension-client.js", "./media-utils.js", "./styles.css", "./zip.js"];
+const VERSION = "83a5fbdf18af";
+const ASSETS = ["./", "./app.js", "./extension-client.js", "./media-utils.js", "./mp4.js", "./styles.css", "./zip.js"];
 const assetUrls = new Set(ASSETS.map((asset) => new URL(asset, self.location).href));
 
 self.addEventListener("install", (event) => {

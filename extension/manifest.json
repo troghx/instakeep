@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Media Local Gallery Companion",
-  "version": "0.3.4",
-  "version_name": "0.3.4 manual update",
+  "version": "0.3.5",
+  "version_name": "0.3.5 manual update",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArV8qAqCN/WW6ET1UaXiAaOQmJMX+c+yqFrfY/oTf2UtRWC+6oXlmd9nA3FUrBjlxeAu98ckIuck3zu8+V3ABndnJsvxq6wLw3f7wtVK18OWadPc8j1DQk3rsW1Wv5+zBLd1mTkLhNU/4bbDech8eQt3i0q3UrthWT6CBfPtZQej0edQlynjdq3umMGz9/XOUro9gHvr2j4dqTTxTAb1RGZpkkz+JNvUwsg3PExOVwYfHtkhEq72MlPZ9ZNWjk+IBolqOPzX1Sudc17DodrQv9x+KCi2H16tnrUGpQgEGfp04uyUJKAPmixxNo1dA0JK9sdjtx/L9LG5T+Bueq4LyfQIDAQAB",
   "description": "Captures the current tab media/JSON/resource URLs and hands them to the Instakeep app.",
   "permissions": ["activeTab", "scripting", "storage", "tabs", "unlimitedStorage"],

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "name": "Instakeep Companion",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "extensionId": "pjjnpfmcmajlggbmhhbabhnikpeolhjn",
-  "sha256": "56dcb73cb5d0582b2b205ee862b5d7fc79585b86519c7377ebd4533cdb52f242",
-  "size": 14703,
+  "sha256": "91b572eb647d16ab54bddeb1239aa58499679f9dae34661db39b7310c7925465",
+  "size": 15127,
   "files": [
     "background.js",
     "manifest.json",
