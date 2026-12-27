@@ -5,7 +5,7 @@ const captureButton = document.querySelector("#capture");
 const deepCaptureButton = document.querySelector("#deep-capture");
 const appUrlInput = document.querySelector("#app-url");
 const openAppLink = document.querySelector("#open-app");
-const defaultAppUrl = "https://instakeep-troghx.netlify.app";
+const defaultAppUrl = "https://instakeep.troghx.workers.dev";
 
 function normalizeAppUrl(value) {
   const raw = String(value || "").trim() || defaultAppUrl;
@@ -13,6 +13,8 @@ function normalizeAppUrl(value) {
   if (!["http:", "https:"].includes(url.protocol)) {
     throw new Error("La app destino debe usar http o https.");
   }
+  // Sólo la app publicada y la local pueden leer capturas; también migra la dirección anterior de Netlify.
+  if (!isLocalEndpoint(url)) return defaultAppUrl;
   url.hash = "";
   return url.toString().replace(/\/$/, "");
 }
@@ -43,42 +45,31 @@ function isLocalEndpoint(endpointUrl) {
   }
 }
 
-function compactCaptureForCloud(result) {
-  return {
-    ...result,
-    html: "",
-    text: "",
-    resources: Array.isArray(result.resources) ? result.resources.slice(0, 2500) : [],
-    performanceResources: Array.isArray(result.performanceResources) ? result.performanceResources.slice(0, 2500) : [],
-    elements: Array.isArray(result.elements) ? result.elements.slice(0, 2500) : [],
-    mediaElements: Array.isArray(result.mediaElements) ? result.mediaElements : [],
-    structuredMedia: Array.isArray(result.structuredMedia) ? result.structuredMedia : [],
-    compactCloudCapture: true,
-  };
+// La app publicada lee la captura desde la extensión: no se sube a ningún servidor ni se recorta.
+async function handOffCapture(result) {
+  const body = JSON.stringify({ ...result, html: "", text: "" });
+  if (body.length > 60_000_000) throw new Error("La captura es demasiado grande. Usa la app local para esta pagina.");
+  await chrome.storage.local.set({
+    capture: { ok: true, url: result.url, title: result.title, body, capturedAt: new Date().toISOString() },
+  });
 }
 
-function captureBodyForEndpoint(result, endpointUrl) {
-  if (isLocalEndpoint(endpointUrl)) return JSON.stringify(result);
+async function uploadCapture(result, appUrl) {
+  const endpointUrl = new URL("/api/capture", appUrl).toString();
+  const response = await fetch(endpointUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      url: result.url,
+      title: result.title,
+      body: JSON.stringify(result),
+    }),
+  });
 
-  let compact = compactCaptureForCloud(result);
-  let body = JSON.stringify(compact);
-  const compactArrayKeys = ["resources", "performanceResources", "elements", "mediaElements", "structuredMedia"];
-  while (new Blob([body]).size > 5_200_000) {
-    const largestKey = compactArrayKeys
-      .map((key) => ({ key, length: Array.isArray(compact[key]) ? compact[key].length : 0 }))
-      .sort((a, b) => b.length - a.length)[0];
-    if (!largestKey?.length) break;
-
-    compact = {
-      ...compact,
-      [largestKey.key]: compact[largestKey.key].slice(0, Math.floor(largestKey.length / 2)),
-    };
-    body = JSON.stringify(compact);
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || `HTTP ${response.status}`);
   }
-  if (new Blob([body]).size > 5_200_000) {
-    throw new Error("La captura compacta excede el limite cloud. Usa la app local para esta pagina.");
-  }
-  return body;
 }
 
 loadAppUrl().then((appUrl) => {
@@ -118,6 +109,8 @@ async function collectCurrentPage(options = {}, storyContext = null) {
   const performanceResourceMap = new Map();
   const elementSet = new Set();
   const mediaElementMap = new Map();
+  const facebookMedia = new Map();
+  const isFacebook = /(?:^|\.)facebook\.com$/i.test(location.hostname);
   let resourceCursor = 0;
   let styleCursor = 0;
   let completedSteps = 0;
@@ -179,9 +172,9 @@ async function collectCurrentPage(options = {}, storyContext = null) {
   const resourcesFromSrcset = (value) =>
     String(value || "")
       .split(",")
-      .map((part) => part.trim().split(/\s+/)[0])
-      .filter((url) => /^https?:\/\//i.test(url))
-      .map((src) => ({ src }));
+      .map((part) => part.trim().split(/\s+/))
+      .filter(([src]) => /^https?:\/\//i.test(src))
+      .map(([src, descriptor = ""]) => ({ src, width: Number(descriptor.match(/^(\d+)w$/)?.[1] || 0) }));
 
   const rememberPerformanceResource = (entry) => {
     if (performanceResourceMap.size >= maxPerformanceResources && !performanceResourceMap.has(entry?.name)) return;
@@ -202,7 +195,7 @@ async function collectCurrentPage(options = {}, storyContext = null) {
     return node.closest?.("video") || node.closest?.("picture")?.querySelector?.("img") || node;
   };
 
-  const rememberMediaElement = (node, rawUrl) => {
+  const rememberMediaElement = (node, rawUrl, srcsetWidth = 0) => {
     if (mediaElementMap.size >= maxMediaElements && !mediaElementMap.has(rawUrl)) return;
     if (!/^https?:\/\//i.test(rawUrl || "")) return;
 
@@ -211,13 +204,16 @@ async function collectCurrentPage(options = {}, storyContext = null) {
     const postHref = postLink?.getAttribute("href") || postLink?.href || "";
     const postShortcode = postHref.match(/\/(?:[^/]+\/)?(?:p|reel|tv)\/([A-Za-z0-9_-]+)/i)?.[1] || "";
     const section = getInstagramSection();
+    const naturalWidth = visualNode?.naturalWidth || visualNode?.videoWidth || visualNode?.width || 0;
+    const naturalHeight = visualNode?.naturalHeight || visualNode?.videoHeight || visualNode?.height || 0;
+    const scale = srcsetWidth && naturalWidth ? srcsetWidth / naturalWidth : 1;
     const next = {
       url: rawUrl,
       tag: node.tagName.toLowerCase(),
       ownerTag: visualNode?.tagName?.toLowerCase?.() || "",
       typeAttribute: node.getAttribute?.("type") || "",
-      width: visualNode?.naturalWidth || visualNode?.videoWidth || visualNode?.width || 0,
-      height: visualNode?.naturalHeight || visualNode?.videoHeight || visualNode?.height || 0,
+      width: Math.round(naturalWidth * scale),
+      height: Math.round(naturalHeight * scale),
       clientWidth: visualNode?.clientWidth || 0,
       clientHeight: visualNode?.clientHeight || 0,
       className: String(node.className || "").slice(0, 200),
@@ -233,11 +229,39 @@ async function collectCurrentPage(options = {}, storyContext = null) {
     if (!previous || nextPixels > previousPixels) mediaElementMap.set(rawUrl, next);
   };
 
+  const facebookVideoId = (href) => {
+    const url = new URL(href, location.href);
+    // /watch/123/ es una sección de Watch, no un video.
+    return url.pathname.match(/\/(?:reel|videos)\/(?:[^/]+\/)?(\d{6,})/)?.[1]
+      || (/^\/watch\/?$/.test(url.pathname) && url.searchParams.get("v")) || "";
+  };
+
+  const rememberFacebookLinks = () => {
+    const openVideoId = facebookVideoId(location.href);
+    if (openVideoId && !facebookMedia.has(openVideoId)) {
+      facebookMedia.set(openVideoId, { type: "video", href: location.href, previewUrl: "", caption: document.title || "" });
+    }
+
+    document.querySelectorAll('a[href*="fbid="], a[href*="/reel/"], a[href*="/videos/"], a[href*="/watch"]').forEach((anchor) => {
+      const videoId = facebookVideoId(anchor.href);
+      const id = videoId || new URL(anchor.href, location.href).searchParams.get("fbid");
+      // Con un video abierto, los demás enlaces de video son sugerencias.
+      if (!id || (videoId && openVideoId)) return;
+      const image = anchor.querySelector("img");
+      if (!videoId && !image?.src) return;
+      const known = facebookMedia.get(id);
+      if (known?.previewUrl || (known && !image?.src)) return;
+      facebookMedia.set(id, { type: videoId ? "video" : "image", href: anchor.href, previewUrl: image?.src || "", caption: image?.alt || "" });
+    });
+  };
+
   const collectNewResources = () => {
     const entries = performance.getEntriesByType("resource");
     if (resourceCursor > entries.length) resourceCursor = 0;
     for (let index = resourceCursor; index < entries.length; index += 1) {
       const entry = entries[index];
+      // El reproductor de Facebook baja video y audio por separado: esos pedazos no sirven solos.
+      if (isFacebook && /\.mp4(?:$|\?)/i.test(entry.name)) continue;
       addUrl(resourceSet, entry.name);
       rememberPerformanceResource(entry);
     }
@@ -245,6 +269,7 @@ async function collectCurrentPage(options = {}, storyContext = null) {
   };
 
   const collectMediaNodes = () => {
+    if (isFacebook) rememberFacebookLinks();
     document.querySelectorAll("img, video, source").forEach((node) => {
       [node.currentSrc, node.src, node.href, node.poster, node.getAttribute?.("poster")].forEach((value) => {
         addUrl(elementSet, value);
@@ -255,7 +280,7 @@ async function collectCurrentPage(options = {}, storyContext = null) {
       const primaryUrl = node.currentSrc || node.src || node.poster || "";
       rememberMediaElement(node, primaryUrl);
       resourcesFromSrcset(node.getAttribute?.("srcset") || node.getAttribute?.("data-srcset") || "").forEach((resource) => {
-        rememberMediaElement(node, resource.src);
+        rememberMediaElement(node, resource.src, resource.width);
       });
     });
   };
@@ -489,6 +514,30 @@ async function collectCurrentPage(options = {}, storyContext = null) {
     "x-requested-with": "XMLHttpRequest",
   };
 
+  const fetchInstagramFeedPage = async (feedPath, maxId) => {
+    try {
+      const response = await fetch(
+        `/api/v1/feed/user/${feedPath}?count=33${maxId ? `&max_id=${encodeURIComponent(maxId)}` : ""}`,
+        { credentials: "include", headers: instagramRequestHeaders },
+      );
+      return response.ok ? await response.json() : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // El id numérico va codificado en los primeros 11 caracteres del código de la publicación.
+  const fetchInstagramPostItem = async (shortcode) => {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const mediaId = [...shortcode.slice(0, 11)].reduce((id, char) => id * 64n + BigInt(alphabet.indexOf(char)), 0n);
+    try {
+      const response = await fetch(`/api/v1/media/${mediaId}/info/`, { credentials: "include", headers: instagramRequestHeaders });
+      return response.ok ? (await response.json())?.items?.[0] || null : null;
+    } catch {
+      return null;
+    }
+  };
+
   const mediaUrlPath = (value) => {
     try {
       return new URL(value).pathname;
@@ -505,6 +554,20 @@ async function collectCurrentPage(options = {}, storyContext = null) {
 
   const fetchInstagramStoryRoot = async () => {
     if (!storyContext) return null;
+
+    // La historia abierta se pide por su id: buscar primero al usuario falla con 404 en algunas cuentas.
+    if (storyContext.mediaId) {
+      try {
+        const response = await fetch(`/api/v1/media/${storyContext.mediaId}/info/`, {
+          credentials: "include",
+          headers: instagramRequestHeaders,
+        });
+        const items = response.ok ? (await response.json())?.items : null;
+        if (items?.length) return { __instakeepStoryItems: items };
+      } catch {
+        // Sigue con el carrete del usuario.
+      }
+    }
 
     let reelId = storyContext.reelId || "";
     if (!reelId && storyContext.username) {
@@ -560,10 +623,14 @@ async function collectCurrentPage(options = {}, storyContext = null) {
     if (!/instagram\.com$/i.test(location.hostname) && !/\.instagram\.com$/i.test(location.hostname)) return [];
 
     const activeShortcode = instagramShortcodeFromLocation();
-    const profileCandidates = instagramCarouselPostCandidates();
-    const profileOrder = new Map(profileCandidates.map((candidate, index) => [candidate.shortcode, index]));
+    // Detrás de una historia sigue cargado el inicio: sus publicaciones no son parte de la captura.
+    const profileCandidates = storyContext ? [] : instagramCarouselPostCandidates();
+    const profileUsername = activeShortcode || storyContext ? "" : location.pathname.match(/^\/([A-Za-z0-9._]+)\/?$/)?.[1] || "";
+    const seenShortcodes = profileUsername ? [...mediaElementMap.values()].map((item) => item.shortcode).filter(Boolean) : [];
+    const pendingShortcodes = new Set([...seenShortcodes, ...profileCandidates.map((candidate) => candidate.shortcode)]);
+    const profileOrder = new Map([...pendingShortcodes].map((shortcode, index) => [shortcode, index]));
     const allowedShortcodes = new Set([
-      ...profileCandidates.map((candidate) => candidate.shortcode),
+      ...pendingShortcodes,
       ...(activeShortcode ? [activeShortcode] : []),
     ]);
     const items = new Map();
@@ -626,9 +693,8 @@ async function collectCurrentPage(options = {}, storyContext = null) {
       }
 
       if (Array.isArray(node.__instakeepStoryItems)) {
-        node.__instakeepStoryItems.forEach((item) => walk(item, {
-          ...context,
-          allowAny: true,
+        // Sólo la historia: dentro trae también portadas de música y publicaciones citadas.
+        node.__instakeepStoryItems.forEach((item) => addStructuredItem(item, {
           category: "Stories",
           shortcode: String(item?.pk || item?.id || "story"),
         }));
@@ -636,9 +702,7 @@ async function collectCurrentPage(options = {}, storyContext = null) {
       }
 
       const nodeShortcode = node.shortcode || node.code || context.shortcode || "";
-      const matchedShortcode = context.allowAny
-        ? nodeShortcode || context.shortcode || "story"
-        : allowedShortcodes.has(nodeShortcode)
+      const matchedShortcode = allowedShortcodes.has(nodeShortcode)
         ? nodeShortcode
         : allowedShortcodes.has(context.shortcode)
           ? context.shortcode
@@ -686,10 +750,40 @@ async function collectCurrentPage(options = {}, storyContext = null) {
       }
     });
 
-    if (!activeShortcode && profileCandidates.length > 0) {
+    // Una petición del feed trae 33 publicaciones con sus originales, videos y carruseles completos.
+    if (profileUsername && pendingShortcodes.size > 0) {
+      let feedPath = `${encodeURIComponent(profileUsername)}/username/`;
+      let maxId = "";
+      for (let page = 0; page < (deep ? 40 : 4) && pendingShortcodes.size > 0; page += 1) {
+        const feed = await fetchInstagramFeedPage(feedPath, maxId);
+        if (!feed?.items?.length) break;
+        feed.items.forEach((item) => {
+          if (pendingShortcodes.delete(item?.code)) walk(item, { shortcode: item.code });
+        });
+        const userId = feed.user?.pk || feed.items[0].user?.pk;
+        if (!feed.more_available || !feed.next_max_id || !userId) break;
+        feedPath = `${encodeURIComponent(userId)}/`;
+        maxId = feed.next_max_id;
+      }
+    }
+
+    // Instagram no siempre entrega el feed del perfil (404): lo que falte se pide publicación por publicación.
+    const missingShortcodes = [...pendingShortcodes];
+    let consecutiveFailures = 0;
+    for (let index = 0; index < missingShortcodes.length && consecutiveFailures < 12; index += 6) {
+      const posts = await Promise.all(missingShortcodes.slice(index, index + 6).map(fetchInstagramPostItem));
+      posts.forEach((item, offset) => {
+        const shortcode = missingShortcodes[index + offset];
+        consecutiveFailures = item ? 0 : consecutiveFailures + 1;
+        if (item && pendingShortcodes.delete(shortcode)) walk(item, { shortcode });
+      });
+    }
+
+    const missingCandidates = profileCandidates.filter((candidate) => pendingShortcodes.has(candidate.shortcode));
+    if (!activeShortcode && missingCandidates.length > 0) {
       const docIds = instagramPostQueryDocIds();
-      for (let index = 0; index < profileCandidates.length; index += 3) {
-        const batch = profileCandidates.slice(index, index + 3);
+      for (let index = 0; index < missingCandidates.length; index += 3) {
+        const batch = missingCandidates.slice(index, index + 3);
         const roots = await Promise.all(batch.map((candidate) => fetchInstagramPostRoot(candidate, docIds)));
         roots.forEach((root, offset) => {
           if (root) {
@@ -713,6 +807,83 @@ async function collectCurrentPage(options = {}, storyContext = null) {
       if (shortcodeCompare) return shortcodeCompare;
       return (a.carouselIndex || 0) - (b.carouselIndex || 0);
     });
+  };
+
+  // La cuadrícula de Facebook sólo trae miniaturas; el original viene en los datos de la página de cada foto.
+  const fetchFacebookOriginal = async (href) => {
+    const response = await fetch(href, { credentials: "include", headers: { accept: "text/html" } });
+    if (!response.ok) return null;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let html = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return null;
+      html += decoder.decode(value, { stream: true });
+      const start = html.indexOf('"currMedia":{');
+      const image = start >= 0 && html.slice(start).match(/"image":\{"uri":("(?:[^"\\]|\\.)*"),"width":(\d+),"height":(\d+)\}/);
+      if (image) {
+        // El original llega en el primer tercio de una página de 2.5 MB: no hace falta bajar el resto.
+        reader.cancel().catch(() => {});
+        return { url: JSON.parse(image[1]), width: Number(image[2]), height: Number(image[3]) };
+      }
+    }
+  };
+
+  const findFacebookVideo = (node, id) => {
+    if (!node || typeof node !== "object") return null;
+    if (node.id === id && node.videoDeliveryResponseFragment) return node;
+    for (const value of Object.values(node)) {
+      const found = findFacebookVideo(value, id);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  // La página trae también videos sugeridos: sólo vale el nodo con el id pedido.
+  const fetchFacebookVideo = async (href, id) => {
+    const response = await fetch(href, { credentials: "include", headers: { accept: "text/html" } });
+    if (!response.ok) return null;
+    for (const [, json] of (await response.text()).matchAll(/<script type="application\/json"[^>]*>([\s\S]*?)<\/script>/g)) {
+      if (!json.includes('"progressive_urls"')) continue;
+      const video = findFacebookVideo(JSON.parse(json), id);
+      const files = (video?.videoDeliveryResponseFragment.videoDeliveryResponseResult?.progressive_urls || []).filter((file) => file.progressive_url);
+      const best = files.find((file) => file.metadata?.quality === "HD") || files[0];
+      // Sin medidas: las del nodo son las del archivo subido, no las del MP4. La app lo mide.
+      if (best) return { url: best.progressive_url, coverUrl: video.preferred_thumbnail?.image?.uri || "" };
+    }
+    return null;
+  };
+
+  const collectFacebookMedia = async () => {
+    const media = [...facebookMedia];
+    const items = new Array(media.length);
+    let next = 0;
+    let failuresInRow = 0;
+    await Promise.all(Array.from({ length: Math.min(6, media.length) }, async () => {
+      // Tantos fallos seguidos significan que Facebook está frenando la sesión: no insistir.
+      while (next < media.length && failuresInRow < 12) {
+        const index = next;
+        next += 1;
+        const [id, { type, href, previewUrl, caption }] = media[index];
+        const isVideo = type === "video";
+        const original = await (isVideo ? fetchFacebookVideo(href, id) : fetchFacebookOriginal(href)).catch(() => null);
+        failuresInRow = original ? 0 : failuresInRow + 1;
+        if (!original) continue;
+        const cover = previewUrl || original.coverUrl;
+        items[index] = {
+          ...original,
+          previewUrl: cover,
+          coverUrl: isVideo ? cover : "",
+          caption,
+          shortcode: id,
+          type,
+          platform: "facebook",
+          category: isVideo ? "Videos" : "Fotos",
+        };
+      }
+    }));
+    return items.filter(Boolean);
   };
 
   collectHeavy(true);
@@ -757,7 +928,7 @@ async function collectCurrentPage(options = {}, storyContext = null) {
   const performanceResources = [...performanceResourceMap.values()];
   const elements = [...elementSet];
   const mediaElements = [...mediaElementMap.values()];
-  const structuredMedia = await collectInstagramStructuredMedia();
+  const structuredMedia = isFacebook ? await collectFacebookMedia() : await collectInstagramStructuredMedia();
   if (typeof console !== "undefined") {
     const group = console.groupCollapsed || console.group;
     if (group) group.call(console, "[Media Local Gallery] Captura de medios - resumen");
@@ -791,11 +962,12 @@ async function collectCurrentPage(options = {}, storyContext = null) {
     elementUrlCount: elements.length,
     mediaElementCount: mediaElements.length,
     structuredMediaCount: structuredMedia.length,
+    missingOriginals: isFacebook ? facebookMedia.size - structuredMedia.length : 0,
   };
 }
 
 async function sendCapture(deep) {
-  statusNode.textContent = deep ? "Capturando con scroll optimizado hasta 500 pasos..." : "Capturando visible...";
+  statusNode.textContent = deep ? "Capturando con scroll hasta 500 pasos. No cierres esta ventana..." : "Capturando visible. No cierres esta ventana...";
   captureButton.disabled = true;
   deepCaptureButton.disabled = true;
 
@@ -822,24 +994,11 @@ async function sendCapture(deep) {
     }
 
     const appUrl = await saveAppUrl(appUrlInput?.value || (await loadAppUrl()));
-    const endpointUrl = new URL("/api/capture", appUrl).toString();
-    const captureBody = captureBodyForEndpoint(result, endpointUrl);
-    const response = await fetch(endpointUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        url: result.url,
-        title: result.title,
-        body: captureBody,
-      }),
-    });
+    if (isLocalEndpoint(appUrl)) await uploadCapture(result, appUrl);
+    else await handOffCapture(result);
+    if (openAppLink) openAppLink.href = `${appUrl}/#captura`;
 
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({}));
-      throw new Error(payload.error || `HTTP ${response.status}`);
-    }
-
-    statusNode.textContent = `Captura enviada a ${new URL(appUrl).hostname}: ${result.mediaElementCount} media visibles, ${result.structuredMediaCount || 0} estructurados, ${result.resourceUrlCount + result.elementUrlCount} URLs unicas, ${result.performanceResourceCount || 0} recursos perf, ${result.snapshots} pasos de scroll.`;
+    statusNode.textContent = `Captura lista para ${new URL(appUrl).hostname}: ${result.mediaElementCount} media visibles, ${result.structuredMediaCount || 0} estructurados, ${result.resourceUrlCount + result.elementUrlCount} URLs unicas, ${result.performanceResourceCount || 0} recursos perf, ${result.snapshots} pasos de scroll.${result.missingOriginals ? ` Facebook no entrego el original de ${result.missingOriginals} elemento(s).` : ""}`;
   } catch (error) {
     statusNode.textContent = `No pude capturar: ${error.message}`;
   } finally {

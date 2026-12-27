@@ -842,6 +842,11 @@ async function handleProbe(req, res, requestUrl) {
   }
 }
 
+// El reproductor pide el video por pedazos para poder adelantarlo.
+function rangeHeader(range) {
+  return /^bytes=\d*-\d*$/.test(range || "") ? { range } : {};
+}
+
 async function handleDownload(req, res, requestUrl) {
   const raw = requestUrl.searchParams.get("url");
   if (!raw) {
@@ -862,7 +867,7 @@ async function handleDownload(req, res, requestUrl) {
   try {
     await assertAllowedPublicHttpsUrl(mediaUrl);
     const result = await safeFetchPublicHttps(mediaUrl, {
-      headers: mediaHeadersForUrl(mediaUrl),
+      headers: mediaHeadersForUrl(mediaUrl, rangeHeader(req.headers.range)),
     });
     upstream = result.response;
     finalUrl = result.finalUrl;
@@ -922,7 +927,9 @@ async function handleDownload(req, res, requestUrl) {
     "cache-control": "no-store",
   };
   if (contentLength) headers["content-length"] = contentLength;
-  res.writeHead(200, headers);
+  const contentRange = upstream.headers.get("content-range");
+  if (contentRange) headers["content-range"] = contentRange;
+  res.writeHead(contentRange ? 206 : 200, headers);
 
   try {
     for await (const chunk of upstream.body) {

@@ -7,8 +7,6 @@ export const RESOURCE_BUDGETS = Object.freeze({
   maxRedirects: 5,
   localCaptureRequestBytes: 64 * MiB,
   localCaptureBodyBytes: 48 * MiB,
-  cloudCaptureRequestBytes: 5.5 * MiB,
-  cloudCaptureBodyBytes: 5.25 * MiB,
   hlsPlaylistBytes: 1 * MiB,
   hlsMaxDepth: 4,
   hlsMaxVariants: 24,

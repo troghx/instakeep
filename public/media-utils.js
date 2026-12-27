@@ -1,3 +1,16 @@
+// shortcut: se vacía completa al llegar al límite; pasar a LRU si una captura supera 60,000 URLs distintas.
+export function memoizeByUrl(compute, limit = 60_000) {
+  const cache = new Map();
+  return (value) => {
+    const cached = cache.get(value);
+    if (cached !== undefined) return cached;
+    const result = compute(value);
+    if (cache.size >= limit) cache.clear();
+    cache.set(value, result);
+    return result;
+  };
+}
+
 export function parseSrcset(value) {
   if (typeof value !== "string") return [];
   return value.split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
@@ -45,13 +58,14 @@ export function instagramTrackType(value) {
   return /(?:audio|heaac|aac)/i.test(tag) ? "audio" : "video";
 }
 
+function isMetaCdn(hostname) {
+  return /(?:^|\.)(?:fbcdn\.net|cdninstagram\.com)$/i.test(hostname);
+}
+
 export function isSignedMetaMediaUrl(value) {
   try {
     const url = new URL(String(value || ""));
-    const hostname = url.hostname.toLowerCase();
-    const isMetaCdn = hostname === "fbcdn.net" || hostname.endsWith(".fbcdn.net") ||
-      hostname === "cdninstagram.com" || hostname.endsWith(".cdninstagram.com");
-    return isMetaCdn && url.searchParams.has("oh");
+    return isMetaCdn(url.hostname) && url.searchParams.has("oh");
   } catch {
     return false;
   }
@@ -62,6 +76,9 @@ export function mediaIdentity(value) {
   if (!normalized) return "";
   try {
     const url = new URL(normalized);
+    // Meta conserva el nombre del archivo en todos los tamaños y recortes de una misma foto.
+    const photoFile = isMetaCdn(url.hostname) && url.pathname.match(/\/((?:\d+_){2,}n)\.(?:jpe?g|webp|png|heic)$/i);
+    if (photoFile) return `instagram-photo:${photoFile[1]}`;
     const cacheKey = url.searchParams.get("ig_cache_key");
     if (cacheKey) return `instagram:${cacheKey}`;
     const metadata = instagramMediaMetadata(normalized);
@@ -77,9 +94,24 @@ export function mediaPixelArea(item) {
   return Math.max(0, Number(item?.width || 0)) * Math.max(0, Number(item?.height || 0));
 }
 
+// 2 = original sin redimensionar, 1 = redimensionada o desconocida, 0 = recortada.
+function metaVariantRank(value) {
+  try {
+    const url = new URL(value);
+    if (!isMetaCdn(url.hostname)) return 1;
+    const transform = `${url.pathname}_${url.searchParams.get("stp") || ""}`;
+    if (/[/_]c\d+(?:\.\d+){2,}/i.test(transform)) return 0;
+    return /[/_][sp]\d+x\d+/i.test(transform) ? 1 : 2;
+  } catch { return 1; }
+}
+
 export function preferMediaItem(left, right) {
-  const areaDelta = mediaPixelArea(right) - mediaPixelArea(left);
-  if (areaDelta) return areaDelta > 0 ? right : left;
+  const leftArea = mediaPixelArea(left);
+  const rightArea = mediaPixelArea(right);
+  if (leftArea && rightArea && leftArea !== rightArea) return rightArea > leftArea ? right : left;
+  const rankDelta = metaVariantRank(right?.url) - metaVariantRank(left?.url);
+  if (rankDelta) return rankDelta > 0 ? right : left;
+  if (leftArea !== rightArea) return rightArea > leftArea ? right : left;
   const bitrateDelta = Number(right?.bitrate || 0) - Number(left?.bitrate || 0);
   return bitrateDelta > 0 ? right : left;
 }
@@ -100,4 +132,16 @@ export function appendCategoryButtonContent(button, label, count) {
   countNode.textContent = String(count);
 
   button.replaceChildren(labelNode, countNode);
+}
+
+// Instagram y Facebook firman sus enlaces con la fecha de caducidad en `oe` (segundos, en hexadecimal).
+export function linkExpiry(value) {
+  try {
+    const url = new URL(value);
+    if (!/(?:^|\.)(?:fbcdn\.net|cdninstagram\.com)$/i.test(url.hostname)) return 0;
+    const seconds = url.searchParams.get("oe") || "";
+    return /^[\da-f]{8}$/i.test(seconds) ? Number.parseInt(seconds, 16) * 1000 : 0;
+  } catch {
+    return 0;
+  }
 }

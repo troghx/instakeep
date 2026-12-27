@@ -1,7 +1,7 @@
 param([switch]$Quiet)
 
 $ErrorActionPreference = "Stop"
-$BaseUrl = if ($env:INSTAKEEP_BASE_URL) { $env:INSTAKEEP_BASE_URL.TrimEnd("/") } else { "https://instakeep-troghx.netlify.app/extension" }
+$BaseUrl = if ($env:INSTAKEEP_BASE_URL) { $env:INSTAKEEP_BASE_URL.TrimEnd("/") } else { "https://instakeep.troghx.workers.dev/extension" }
 $InstakeepRoot = if ($env:INSTAKEEP_ROOT) { $env:INSTAKEEP_ROOT } else { Join-Path $env:LOCALAPPDATA "Instakeep" }
 $ExtensionRoot = Join-Path $InstakeepRoot "Extension"
 $UpdaterRoot = Join-Path $InstakeepRoot "Updater"

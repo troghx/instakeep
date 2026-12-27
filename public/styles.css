@@ -132,6 +132,32 @@ button, input, textarea { font: inherit; }
   text-decoration: none;
 }
 
+.brand-version {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.brand-update {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0;
+  padding: 4px;
+}
+
+.viewer-expiry {
+  margin: 0;
+  padding: 2px 6px;
+  color: var(--muted-strong);
+  font-size: 12px;
+  text-align: right;
+}
+
 .brand-mark {
   width: 25px;
   height: 25px;
@@ -938,7 +964,7 @@ input:focus, textarea:focus { border-color: var(--accent); }
   inset: 0;
   z-index: 50;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 4px;
   background:
     radial-gradient(circle at 18% 12%, rgba(255, 79, 31, 0.13), transparent 28%),

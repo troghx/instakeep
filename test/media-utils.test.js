@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { instagramStoryContext, instagramTrackType, isSignedMetaMediaUrl, mediaIdentity, parseSrcset, preferMediaItem, qualityResultScore } from "../public/media-utils.js";
+import { instagramStoryContext, instagramTrackType, isSignedMetaMediaUrl, linkExpiry, mediaIdentity, parseSrcset, preferMediaItem, qualityResultScore } from "../public/media-utils.js";
 
 test("parseSrcset keeps width descriptors", () => {
   assert.deepEqual(parseSrcset("a.jpg 640w, b.jpg 1440w"), [
@@ -44,4 +44,22 @@ test("resolution outranks byte size", () => {
   const small = { probe: { width: 640, height: 640, contentLength: 20_000_000 }, candidate: {}, index: 0 };
   const large = { probe: { width: 1440, height: 1440, contentLength: 1_000_000 }, candidate: {}, index: 1 };
   assert.ok(qualityResultScore(large) > qualityResultScore(small));
+});
+test("Meta photo sizes share an identity and the untouched original wins", () => {
+  const photo = (stp) => `https://scontent.cdninstagram.com/v/t51/1_2_3_n.jpg?stp=${stp}&oh=x`;
+  const grid = { url: photo("dst-jpg_e35_s640x640_tt6"), width: 360, height: 640 };
+  const original = { url: photo("dst-jpg_e35_tt6"), width: 0, height: 0 };
+  const crop = { url: photo("c0.280.720.720a_dst-jpg_e35"), width: 0, height: 0 };
+  assert.equal(mediaIdentity(grid.url), mediaIdentity(original.url));
+  assert.notEqual(mediaIdentity(grid.url), mediaIdentity(grid.url.replace("1_2_3", "1_2_4")));
+  assert.equal(preferMediaItem(grid, original), original);
+  assert.equal(preferMediaItem(original, grid), original);
+  assert.equal(preferMediaItem(grid, crop), grid);
+});
+
+test("link expiry reads the signed Meta date only", () => {
+  assert.equal(linkExpiry("https://scontent.cdninstagram.com/v/a.mp4?oe=65920080"), 0x65920080 * 1000);
+  assert.equal(linkExpiry("https://scontent.cdninstagram.com/v/a.mp4"), 0);
+  assert.equal(linkExpiry("https://example.com/a.mp4?oe=65920080"), 0);
+  assert.equal(linkExpiry("no es una url"), 0);
 });

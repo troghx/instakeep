@@ -16,8 +16,9 @@ Thumbs.db
 
 *_snapshot.md
 
-# Local Netlify folder
-.netlify
+# Local Wrangler folder
+.wrangler
+.netlify/
 
 # Codex local QA artifacts
 .codex-artifacts/

@@ -1,3 +1,6 @@
+// Sale de la clave fija del manifest: no cambia entre versiones.
+export const EXTENSION_ID = "pjjnpfmcmajlggbmhhbabhnikpeolhjn";
+
 export function compareVersions(left, right) {
   const leftParts = String(left || "").split(".").map((part) => Number.parseInt(part, 10) || 0);
   const rightParts = String(right || "").split(".").map((part) => Number.parseInt(part, 10) || 0);

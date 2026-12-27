@@ -32,7 +32,7 @@ test("release builder emits a versioned ZIP and latest metadata", async () => {
   const latest = JSON.parse(readFileSync(path.join(outputDir, "latest.json"), "utf8"));
   const zip = readFileSync(path.join(outputDir, "instakeep-extension.zip"));
 
-  assert.equal(latest.version, "0.2.1");
+  assert.equal(latest.version, "0.3.4");
   assert.equal(latest.extensionId, release.extensionId);
   assert.match(latest.sha256, /^[a-f0-9]{64}$/);
   assert.equal(latest.size, zip.byteLength);
@@ -40,6 +40,16 @@ test("release builder emits a versioned ZIP and latest metadata", async () => {
   assert.ok(latest.files.includes("manifest.json"));
   assert.ok(latest.files.includes("background.js"));
   assert.equal(latest.files.includes("updater.js"), false);
+});
+
+test("app talks to the released extension and serves the stamped assets", async () => {
+  const { EXTENSION_ID } = await import(pathToFileURL(path.join(rootDir, "public/extension-client.js")).href);
+  const { stampedServiceWorker } = await import(pathToFileURL(path.join(rootDir, "scripts/stamp-service-worker.mjs")).href);
+  const latest = JSON.parse(readFileSync(path.join(rootDir, "public/extension/latest.json"), "utf8"));
+  assert.equal(EXTENSION_ID, latest.extensionId);
+  const { version } = JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf8"));
+  assert.ok(readFileSync(path.join(rootDir, "public/index.html"), "utf8").includes(`class="brand-version">v${version}<`), "run npm run build");
+  assert.equal(readFileSync(path.join(rootDir, "public/sw.js"), "utf8"), await stampedServiceWorker(), "run npm run build");
 });
 
 test("release package is deterministic across builds", async () => {
@@ -62,12 +72,12 @@ test("release package is deterministic across builds", async () => {
 test("manifest exposes a fixed ID, reload worker and trusted app origins", () => {
   const manifest = JSON.parse(readFileSync(path.join(rootDir, "extension/manifest.json"), "utf8"));
 
-  assert.equal(manifest.version, "0.2.1");
+  assert.equal(manifest.version, "0.3.4");
   assert.match(manifest.key, /^[A-Za-z0-9+/=]+$/);
   assert.equal(manifest.background?.service_worker, "background.js");
   assert.equal(manifest.permissions.includes("alarms"), false);
   assert.deepEqual(manifest.externally_connectable?.matches, [
-    "https://instakeep-troghx.netlify.app/*",
+    "https://instakeep.troghx.workers.dev/*",
     "http://127.0.0.1:5177/*",
     "http://localhost:5177/*",
   ]);

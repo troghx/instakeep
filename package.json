@@ -1,19 +1,17 @@
 {
   "name": "media-local-gallery-downloader",
-  "version": "0.1.0",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "npm run build:extension",
+    "build": "npm run build:extension && node scripts/stamp-service-worker.mjs",
     "build:extension": "node scripts/build-extension-release.mjs",
+    "deploy": "npm version patch --no-git-tag-version && npx wrangler deploy",
     "start": "node src/server.js",
     "test": "node --test"
   },
   "engines": {
     "node": ">=20"
-  },
-  "dependencies": {
-    "@netlify/blobs": "^10.7.9"
   },
   "devDependencies": {
     "adm-zip": "^0.5.18"

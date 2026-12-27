@@ -32,14 +32,14 @@ test("extension popup boots and restores its destination URL", async () => {
   const previousDocument = globalThis.document;
   const previousChrome = globalThis.chrome;
   const previousFetch = globalThis.fetch;
-  let requestedEndpoint = "";
+  let stored = {};
 
   globalThis.document = { querySelector(selector) { return nodes[selector] || null; } };
   globalThis.chrome = {
     storage: {
       local: {
         async get(defaults) { return defaults; },
-        async set() {},
+        async set(values) { stored = { ...stored, ...values }; },
       },
     },
     tabs: {
@@ -65,24 +65,23 @@ test("extension popup boots and restores its destination URL", async () => {
       },
     },
   };
-  globalThis.fetch = async (url) => {
-    requestedEndpoint = String(url);
-    return { ok: true };
-  };
+  globalThis.fetch = async (url) => assert.fail(`the published app must not receive uploads: ${url}`);
 
   try {
     await import(`../extension/popup.js?boot-test=${Date.now()}`);
     await Promise.resolve();
-    assert.equal(nodes["#app-url"].value, "https://instakeep-troghx.netlify.app");
-    assert.equal(nodes["#open-app"].href, "https://instakeep-troghx.netlify.app");
+    assert.equal(nodes["#app-url"].value, "https://instakeep.troghx.workers.dev");
+    assert.equal(nodes["#open-app"].href, "https://instakeep.troghx.workers.dev");
     assert.equal(typeof listeners.get("capture:click"), "function");
     assert.equal(typeof listeners.get("deep:click"), "function");
     listeners.get("capture:click")();
-    for (let attempt = 0; attempt < 10 && !nodes["#status"].textContent.startsWith("Captura enviada"); attempt += 1) {
+    for (let attempt = 0; attempt < 10 && !nodes["#status"].textContent.startsWith("Captura lista"); attempt += 1) {
       await new Promise((resolve) => setImmediate(resolve));
     }
-    assert.equal(requestedEndpoint, "https://instakeep-troghx.netlify.app/api/capture");
-    assert.match(nodes["#status"].textContent, /^Captura enviada/);
+    assert.equal(stored.capture.ok, true);
+    assert.equal(JSON.parse(stored.capture.body).url, "https://example.com/post");
+    assert.equal(nodes["#open-app"].href, "https://instakeep.troghx.workers.dev/#captura");
+    assert.match(nodes["#status"].textContent, /^Captura lista/);
     assert.equal(nodes["#capture"].disabled, false);
     assert.equal(nodes["#deep-capture"].disabled, false);
   } finally {

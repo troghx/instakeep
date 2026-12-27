@@ -17,7 +17,11 @@
         }
       })();
     </script>
-    <link rel="stylesheet" href="./styles.css?v=20260720-1" />
+    <link rel="stylesheet" href="./styles.css" />
+    <link rel="modulepreload" href="./app.js" />
+    <link rel="modulepreload" href="./media-utils.js" />
+    <link rel="modulepreload" href="./extension-client.js" />
+    <link rel="modulepreload" href="./zip.js" />
   </head>
   <body>
     <main class="app-shell">
@@ -26,6 +30,8 @@
           <a class="brand" href="./" aria-label="Instakeep, inicio">
             <span class="brand-mark" aria-hidden="true">i</span>
             <span id="app-title">instakeep</span>
+            <span class="brand-version">v1.0.2</span>
+            <button class="brand-update" id="app-update" type="button" hidden>Hay versión nueva, actualizar</button>
           </a>
           <div class="header-actions">
             <details class="extension-center" id="extension-center">
@@ -199,8 +205,9 @@
         </div>
       </div>
       <div class="viewer-stage" id="viewer-stage"></div>
+      <p class="viewer-expiry" id="viewer-expiry" hidden></p>
     </div>
 
-    <script src="./app.js?v=20260720-1" type="module"></script>
+    <script src="./app.js" type="module"></script>
   </body>
 </html>

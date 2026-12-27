@@ -1,19 +1,24 @@
 import {
   appendCategoryButtonContent,
   instagramMediaMetadata,
+  instagramStoryContext,
   instagramTrackType,
   isSignedMetaMediaUrl,
-  mediaIdentity,
+  linkExpiry,
+  mediaIdentity as computeMediaIdentity,
+  memoizeByUrl,
   parseSrcset,
   preferMediaItem,
   qualityResultScore,
-} from "./media-utils.js?v=20260721-1";
+} from "./media-utils.js";
 import {
+  EXTENSION_ID,
   compareVersions,
   fetchLatestExtensionRelease,
   platformName,
   sendExtensionMessage,
-} from "./extension-client.js?v=20260720-1";
+} from "./extension-client.js";
+import { joinParts, zipDownloads } from "./zip.js";
 
 const MEDIA_EXTENSIONS = /\.(avif|gif|hei[cf]|jpe?g|m3u8?|m4v|mov|mp4|png|webm|webp)(?:$|[?#])/i;
 const VIDEO_EXTENSIONS = /\.(m3u8?|m4v|mov|mp4|webm)(?:$|[?#])/i;
@@ -62,6 +67,8 @@ const elements = {
   viewer: document.querySelector("#media-viewer"),
   viewerStage: document.querySelector("#viewer-stage"),
   viewerCaption: document.querySelector("#viewer-caption"),
+  viewerExpiry: document.querySelector("#viewer-expiry"),
+  appUpdate: document.querySelector("#app-update"),
   viewerClose: document.querySelector("#viewer-close"),
   viewerPrev: document.querySelector("#viewer-prev"),
   viewerNext: document.querySelector("#viewer-next"),
@@ -117,8 +124,8 @@ elements.themeToggle?.addEventListener("click", () => {
 });
 
 const EXTENSION_UPDATE_COMMANDS = {
-  windows: 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://instakeep-troghx.netlify.app/extension/install-windows.ps1 | iex"',
-  macos: "curl -fsSL https://instakeep-troghx.netlify.app/extension/install-macos.command | bash",
+  windows: 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://instakeep.troghx.workers.dev/extension/install-windows.ps1 | iex"',
+  macos: "curl -fsSL https://instakeep.troghx.workers.dev/extension/install-macos.command | bash",
 };
 
 let latestExtensionRelease = null;
@@ -137,7 +144,7 @@ async function refreshExtensionStatus({ requestReload = false } = {}) {
     if (elements.extensionZip) elements.extensionZip.href = latestExtensionRelease.downloadUrl;
     const messageType = requestReload ? "instakeep:check-local-release" : "instakeep:status";
     try {
-      const installed = await sendExtensionMessage(latestExtensionRelease.extensionId, { type: messageType });
+      const installed = await sendExtensionMessage(EXTENSION_ID, { type: messageType });
       const installedVersion = installed.loadedVersion || installed.version || "—";
       if (installed.reloading) {
         setExtensionState("updating", "Recargando la actualización…", `${installedVersion} → ${installed.diskVersion}`);
@@ -272,20 +279,25 @@ function scheduleGalleryControlsUpdate() {
 function needsLocalServer(action) {
   if (hasServerApi) return false;
   setMessage(
-    `${action} necesita backend: usa npm start en local o abre la version Netlify. GitHub Pages no puede recibir capturas ni actuar como proxy.`,
+    `${action} necesita backend: usa npm start en local o abre la version publicada. GitHub Pages no puede recibir capturas ni actuar como proxy.`,
     true,
   );
   return true;
 }
 
-function htmlDecode(value) {
-  const textarea = document.createElement("textarea");
-  textarea.innerHTML = value;
-  return textarea.value;
-}
+const entityDecoder = document.createElement("textarea");
+const decodeEntity = memoizeByUrl((entity) => {
+  entityDecoder.innerHTML = entity;
+  return entityDecoder.value;
+});
+const mediaIdentity = memoizeByUrl(computeMediaIdentity);
 
 function normalizeEscapes(value) {
-  return htmlDecode(String(value || ""))
+  const text = String(value || "");
+  if (!/[&\\]/.test(text)) return text;
+  // Solo entidades cerradas con ";": en una URL, "&copy=1" es un parámetro y no "©=1".
+  return text
+    .replace(/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/gi, decodeEntity)
     .replace(/\\u0026/g, "&")
     .replace(/\\u003d/g, "=")
     .replace(/\\u0025/g, "%")
@@ -418,7 +430,7 @@ function displayPreviewUrl(value) {
   return normalized;
 }
 
-function canonicalMediaUrl(value) {
+const canonicalMediaUrl = memoizeByUrl((value) => {
   const normalized = normalizeUrl(value);
   if (!normalized) return "";
 
@@ -435,7 +447,7 @@ function canonicalMediaUrl(value) {
   } catch {
     return normalized;
   }
-}
+});
 
 function hostMatches(hostname, root) {
   const host = hostname.toLowerCase();
@@ -473,7 +485,7 @@ function isOnlyFansThumbnailUrl(value) {
   }
 }
 
-function dimensionsFromUrl(value) {
+const dimensionsFromUrl = memoizeByUrl((value) => {
   const raw = String(value || "");
   const dimensionMatch = raw.match(/(?:^|[\/_?=&.-])(?:s|p)?(\d{2,5})x(\d{2,5})(?:[_./&-]|$)/i);
   if (dimensionMatch) {
@@ -498,7 +510,7 @@ function dimensionsFromUrl(value) {
   }
 
   return { width: 0, height: 0 };
-}
+});
 
 function isLikelySmallThumbnailUrl(value) {
   try {
@@ -557,7 +569,10 @@ function uniqueQualityCandidates(candidates) {
   candidates.forEach((candidate) => {
     const key = candidate.url;
     const previous = seen.get(key);
-    if (previous?.reason === "actual") return;
+    if (previous?.reason === "actual") {
+      previous.priority = Math.max(previous.priority, candidate.priority);
+      return;
+    }
     if (!previous || candidate.priority > previous.priority) seen.set(key, candidate);
   });
   return [...seen.values()].sort((a, b) => b.priority - a.priority);
@@ -665,7 +680,8 @@ function addGenericQueryCandidates(candidates, current) {
 
 function qualityCandidatesForItem(item) {
   const current = normalizeUrl(item?.url || "");
-  if (!current) return [];
+  // La firma de Meta cubre el tamaño: cualquier variante inventada responde 403.
+  if (!current || isSignedMetaMediaUrl(current)) return [];
 
   const candidates = [];
   addQualityCandidate(candidates, current, "actual", 10);
@@ -707,6 +723,13 @@ function isDirectJsonText(value) {
 
 function extractJsonFromHtml(value) {
   const rawText = String(value || "").trim();
+  if (isDirectJsonText(rawText)) {
+    try {
+      return [JSON.parse(rawText)];
+    } catch {
+      // Puede ser JSON escapado: sigue con las formas normalizadas.
+    }
+  }
   const normalized = normalizeEscapes(value);
   const documents = [];
   const seenDocuments = new Set();
@@ -1063,15 +1086,14 @@ function extractUrlCandidates(value) {
     url,
     previewUrl: displayPreviewUrl(url),
     type: inferMediaType(url),
-    width: 0,
-    height: 0,
+    ...dimensionsFromUrl(url),
     shortcode: "",
     caption: "",
     source: "regex",
   }));
 }
 
-function isLikelyMediaUrl(value) {
+const isLikelyMediaUrl = memoizeByUrl((value) => {
   try {
     const url = new URL(value);
     if (!["http:", "https:"].includes(url.protocol)) return false;
@@ -1098,7 +1120,7 @@ function isLikelyMediaUrl(value) {
   } catch {
     return false;
   }
-}
+});
 
 function isStaticAssetUrl(value) {
   try {
@@ -1147,17 +1169,6 @@ function mediaItemFromPerformanceResource(value) {
     transferSize: Number(value?.transferSize || 0),
     decodedBodySize: Number(value?.decodedBodySize || 0),
   };
-}
-
-function decodeBase64UrlJson(value) {
-  if (!value) return null;
-  try {
-    const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
-    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
-    return JSON.parse(atob(padded));
-  } catch {
-    return null;
-  }
 }
 
 function instagramVideoMetadata(value) {
@@ -1329,19 +1340,48 @@ function filterCaptureResourceNoise(items, rows, captureContext) {
   });
 }
 
+const DUPLICATE_METADATA = ["caption", "shortcode", "carouselIndex", "carouselTotal", "category", "coverUrl", "coverWidth", "coverHeight"];
+
+function bestPreviewUrl(...values) {
+  const score = (value) => {
+    const { width, height } = dimensionsFromUrl(value);
+    return Math.max(width, height) >= 320 ? previewResourceScore({ width, height }) : 0;
+  };
+  return values.filter(imagePreviewUrl).reduce((best, value) => (best && score(best) >= score(value) ? best : value), "");
+}
+
+// "p1080x1080" y "s1080x1080" son cajas, no medidas: la proporción real sale de la otra variante.
+function boxedDimensions(preferred, other) {
+  const box = dimensionsFromUrl(preferred.url);
+  const isBox = box.width > 0 && box.width === box.height && preferred.width === box.width && preferred.height === box.height;
+  if (!isBox || !other.width || !other.height || other.width === other.height) return {};
+  const side = /[/_]s\d+x\d+/i.test(preferred.url) ? Math.max(other.width, other.height) : Math.min(other.width, other.height);
+  const scale = box.width / side;
+  return { width: Math.round(other.width * scale), height: Math.round(other.height * scale) };
+}
+
+function mergeDuplicateItems(previous, item) {
+  const preferred = preferMediaItem(previous, item);
+  const other = preferred === previous ? item : previous;
+  const merged = {
+    ...other,
+    ...preferred,
+    ...boxedDimensions(preferred, other),
+    previewUrl: bestPreviewUrl(preferred.previewUrl, other.previewUrl),
+  };
+  DUPLICATE_METADATA.forEach((field) => {
+    merged[field] = preferred[field] || other[field] || merged[field];
+  });
+  return merged;
+}
+
 function dedupeItems(items) {
   const byKey = new Map();
   items.forEach((item) => {
     const key = mediaIdentity(canonicalMediaUrl(item.url) || item.url);
     const previous = byKey.get(key);
     if (!previous) return void byKey.set(key, item);
-    const preferred = preferMediaItem(previous, item);
-    byKey.set(key, {
-      ...previous,
-      ...preferred,
-      previewUrl: imagePreviewUrl(preferred.previewUrl) || imagePreviewUrl(previous.previewUrl) || "",
-      caption: preferred.caption || previous.caption || "",
-    });
+    byKey.set(key, mergeDuplicateItems(previous, item));
   });
   return [...byKey.values()];
 }
@@ -1355,14 +1395,7 @@ function dedupeItemsWithReport(items, rows) {
     if (indexes.has(key)) {
       rows.push(reportRowForItem(item, "filtrada", "duplicada", index));
       const resultIndex = indexes.get(key);
-      const previous = result[resultIndex];
-      const preferred = preferMediaItem(previous, item);
-      result[resultIndex] = {
-        ...previous,
-        ...preferred,
-        previewUrl: imagePreviewUrl(preferred.previewUrl) || imagePreviewUrl(previous.previewUrl) || "",
-        caption: preferred.caption || previous.caption || "",
-      };
+      result[resultIndex] = mergeDuplicateItems(result[resultIndex], item);
       return;
     }
 
@@ -1395,7 +1428,13 @@ function filterLowQualityOnlyFansItems(items) {
   return items.filter((item) => !isOnlyFansThumbnailUrl(item.url));
 }
 
+// Un video resuelto por la extensión nunca es miniatura, aunque mida poco o no se pueda medir.
+function isResolvedVideo(item) {
+  return item.type === "video" && String(item.source || "").startsWith("structured");
+}
+
 function hasKnownSmallDimension(item) {
+  if (isResolvedVideo(item)) return false;
   if (item.type === "image" && isTwitterOriginalGalleryMediaUrl(item.url)) return false;
 
   const { width, height } = itemDimensions(item);
@@ -1414,6 +1453,7 @@ function filterSmallKnownItems(items) {
 }
 
 function smallKnownReason(item) {
+  if (isResolvedVideo(item)) return "";
   if (item.type === "image" && isTwitterOriginalGalleryMediaUrl(item.url)) return "";
 
   const { width, height } = itemDimensions(item);
@@ -1521,6 +1561,7 @@ function sortMediaItems(items) {
 }
 
 function mediaItemFromUrl(url, source, extra = {}) {
+  if (!url) return null;
   const upgraded = canonicalMediaUrl(url);
   if (!upgraded || !isLikelyMediaUrl(upgraded)) return null;
   const dimensions = dimensionsFromUrl(upgraded);
@@ -1582,8 +1623,9 @@ function inferCategory(item, captureUrl = "") {
 }
 
 function extractDomMedia(value) {
-  const normalized = normalizeEscapes(value);
   const items = [];
+  if (isDirectJsonText(value)) return items;
+  const normalized = normalizeEscapes(value);
   if (isDirectJsonText(normalized)) return items;
 
   try {
@@ -1725,6 +1767,7 @@ function collectCapturedStructuredMedia(root) {
       carouselTotal: value?.carouselTotal,
       caption: value?.caption,
       category: value?.category,
+      platform: value?.platform,
     });
     if (item) items.push(item);
   }
@@ -1901,10 +1944,10 @@ function parseMediaDetailed(raw) {
   const structuredVideoCovers = new Set(
     structured
       .filter((item) => item.type === "video" && item.coverUrl)
-      .map((item) => canonicalMediaUrl(item.coverUrl) || item.coverUrl),
+      .map((item) => mediaIdentity(item.coverUrl)),
   );
   const withoutDetachedVideoCovers = (items) => items.filter((item) =>
-    item.type === "video" || !structuredVideoCovers.has(canonicalMediaUrl(item.url) || item.url),
+    item.type === "video" || !structuredVideoCovers.has(mediaIdentity(item.url)),
   );
   const captureItemsWithoutCovers = withoutDetachedVideoCovers(captureItems);
   const performanceItemsWithoutCovers = withoutDetachedVideoCovers(performanceItems);
@@ -1923,8 +1966,11 @@ function parseMediaDetailed(raw) {
   ];
   const audioTracks = instagramAudioTrackMap(completeRawItems);
   const completeCandidateItems = filterInstagramAudioTrackItems(completeRawItems);
+  const isStoryCapture = jsonRoots.some((root) => instagramStoryContext(root?.url));
   const candidateRawItems =
-    activeShortcode && structured.length > 0
+    isStoryCapture && captureStructured.length > 0
+      ? captureStructured
+      : activeShortcode && structured.length > 0
       ? structured
       : isProfileCapture && structured.length > 0
         ? [...structured, ...profilePostCovers]
@@ -1937,7 +1983,12 @@ function parseMediaDetailed(raw) {
           ];
   const candidateItems = filterInstagramAudioTrackItems(candidateRawItems);
   const allItems = sortMediaItems(attachInstagramAudioTracks(dedupeItems(completeCandidateItems), audioTracks));
-  const deduped = attachInstagramAudioTracks(dedupeItemsWithReport(candidateItems, reportRows), audioTracks);
+  // La vista limpia elige qué mostrar; la captura completa dice cuál es la mejor ruta conocida de cada archivo.
+  const bestByIdentity = new Map(allItems.map((item) => [mediaIdentity(item.url), item]));
+  const deduped = attachInstagramAudioTracks(dedupeItemsWithReport(candidateItems, reportRows), audioTracks).map((item) => {
+    const best = bestByIdentity.get(mediaIdentity(item.url));
+    return best && best.url !== item.url ? mergeDuplicateItems(item, best) : item;
+  });
   const withoutResourceNoise = filterCaptureResourceNoise(deduped, reportRows, captureContext);
   const filtered = filterItemsWithReport(withoutResourceNoise, reportRows);
   const items = sortMediaItems(filtered);
@@ -1967,7 +2018,8 @@ function extractTwitterStatusUrls(raw) {
 }
 
 async function resolvePageMediaItems(raw) {
-  if (isStaticPagesMode) return [];
+  // El resolutor de enlaces de X sólo existe en el servidor local.
+  if (!isLocalServerMode) return [];
 
   const statusUrls = extractTwitterStatusUrls(raw).slice(0, 30);
   if (statusUrls.length === 0) return [];
@@ -2143,8 +2195,16 @@ function logCaptureDebug(stage, payload = {}) {
   if (console.groupEnd && group) console.groupEnd();
 }
 
-function updateReportRow(item, patch) {
-  const row = lastGalleryReport.find((entry) => entry.url === item.url && entry.status === "aceptada");
+function acceptedReportRows() {
+  const rows = new Map();
+  lastGalleryReport.forEach((row) => {
+    if (row.status === "aceptada" && !rows.has(row.url)) rows.set(row.url, row);
+  });
+  return rows;
+}
+
+function updateReportRow(item, patch, acceptedRows) {
+  const row = acceptedRows.get(item.url);
   if (row) {
     Object.assign(row, patch);
     return;
@@ -2299,16 +2359,21 @@ function successfulProbe(candidateResult) {
   };
 }
 
+// Desde esta prioridad los candidatos van de mayor a menor tamaño: el primero que responde gana.
+const SIZE_ORDERED_PRIORITY = 55;
+
 async function improveItemQuality(item) {
   const candidates = qualityCandidatesForItem(item);
   const results = [];
   const failureSamples = new Map();
+  if (candidates.length < 2) return { item, improved: false, failureSummary: "" };
 
   for (let index = 0; index < candidates.length; index += 1) {
     const candidateResult = await probeQualityCandidate(candidates[index]);
     const probed = successfulProbe(candidateResult);
     if (probed) {
       results.push({ ...probed, index });
+      if (candidates[index].priority >= SIZE_ORDERED_PRIORITY) break;
     } else {
       addFailureSample(failureSamples, candidateResult);
     }
@@ -2403,10 +2468,11 @@ function probeVideoDimensions(url) {
       video.load();
     };
     video.onerror = () => {
+      if (retryVideoThroughProxy(video, url)) return;
       clearTimeout(timer);
       resolve({ width: 0, height: 0, ok: false, error: "video-metadata-error" });
     };
-    video.src = url;
+    video.src = playableVideoUrl(url);
   });
 }
 
@@ -2435,13 +2501,14 @@ function shouldProbeItemDimensions(item) {
 }
 
 async function auditGalleryDimensions(items, label = "galeria", options = {}) {
+  const acceptedRows = acceptedReportRows();
   let measured = 0;
   let filtered = 0;
   let skipped = 0;
   let processed = 0;
   const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
 
-  const audited = await mapWithConcurrency(items, 2, async (item, index) => {
+  const audited = await mapWithConcurrency(items, 6, async (item, index) => {
     const shouldProbe = shouldProbeItemDimensions(item);
     if (!shouldProbe) {
       const { width, height } = itemDimensions(item);
@@ -2470,7 +2537,7 @@ async function auditGalleryDimensions(items, label = "galeria", options = {}) {
         width: result.width,
         height: result.height,
         source: updated.source,
-      });
+      }, acceptedRows);
       if (processed % 12 === 0) {
         onProgress?.({ processed, total: items.length, measured, filtered, skipped });
         await yieldToBrowser();
@@ -2478,12 +2545,12 @@ async function auditGalleryDimensions(items, label = "galeria", options = {}) {
       return updated;
     }
 
-    if (isPreviewProbeFailure(result)) {
+    if (isPreviewProbeFailure(result) && !isResolvedVideo(item)) {
       filtered += 1;
       updateReportRow(item, {
         status: "filtrada",
         reason: `preview no disponible (${result.error || label})`,
-      });
+      }, acceptedRows);
       if (processed % 12 === 0) {
         onProgress?.({ processed, total: items.length, measured, filtered, skipped });
         await yieldToBrowser();
@@ -2494,7 +2561,7 @@ async function auditGalleryDimensions(items, label = "galeria", options = {}) {
     updateReportRow(item, {
       status: "aceptada",
       reason: `audit sin dimension (${result.error || label})`,
-    });
+    }, acceptedRows);
     if (processed % 12 === 0) {
       onProgress?.({ processed, total: items.length, measured, filtered, skipped });
       await yieldToBrowser();
@@ -2513,7 +2580,7 @@ async function auditGalleryDimensions(items, label = "galeria", options = {}) {
         reason: `audit ${reason}`,
         width: itemDimensions(item).width,
         height: itemDimensions(item).height,
-      });
+      }, acceptedRows);
       return;
     }
     kept.push(item);
@@ -2562,6 +2629,64 @@ function clickDownloadLink(href, filename = "", target = "") {
   document.body.append(link);
   link.click();
   link.remove();
+}
+
+const corsBlockedHosts = new Set();
+
+async function fetchDirectBlob(url) {
+  const { hostname, protocol } = new URL(url);
+  if (corsBlockedHosts.has(hostname) || /\.m3u8?(?:$|[?#])/i.test(url)) return null;
+  try {
+    const response = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer" });
+    const isMedia = /^(?:image|video)\/|octet-stream/i.test(response.headers.get("content-type") || "");
+    if (response.ok && (isMedia || protocol === "data:")) return await response.blob();
+  } catch {
+    corsBlockedHosts.add(hostname);
+  }
+  return null;
+}
+
+async function fetchProxied(query) {
+  const response = await fetch(`/api/download?${new URLSearchParams(query)}`);
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || `HTTP ${response.status}`);
+  }
+  return response;
+}
+
+// Directo del CDN cuando permite CORS; si no, por el proxy. Un HLS llega ya unido (local) o como lista de segmentos (Worker).
+async function fetchDownloadBlob({ url, filename }) {
+  const direct = await fetchDirectBlob(url);
+  if (direct) return { blob: direct, filename };
+
+  const response = await fetchProxied({ url, filename });
+  let blob;
+  if (response.headers.get("content-type")?.includes("json")) {
+    const { hls } = await response.json();
+    blob = await joinParts(
+      hls.parts,
+      async (part) => (await fetchDirectBlob(part)) || (await fetchProxied({ url: part, part: 1 })).blob(),
+      hls.contentType,
+    );
+  } else {
+    blob = await response.blob();
+  }
+  const hlsExtension = /mp2t/i.test(blob.type) ? ".ts" : ".mp4";
+  return { blob, filename: filename.replace(/\.m3u8?$/i, hlsExtension) };
+}
+
+async function downloadHls(url, requestedName) {
+  setMessage("Bajando y uniendo el video...");
+  try {
+    const { blob, filename } = await fetchDownloadBlob({ url, filename: requestedName });
+    const objectUrl = URL.createObjectURL(blob);
+    clickDownloadLink(objectUrl, filename);
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    setMessage(`Video listo: ${filename}.`);
+  } catch (error) {
+    setMessage(`No pude descargar el video: ${error.message}`, true);
+  }
 }
 
 async function downloadStaticItem(item, index) {
@@ -2840,7 +2965,8 @@ function openMediaViewer(item, index, items = currentItems) {
   frame.className = "viewer-frame";
   const media = item.type === "video" ? document.createElement("video") : document.createElement("img");
 
-  media.src = item.url;
+  if (item.type === "video") media.addEventListener("error", () => retryVideoThroughProxy(media, item.url));
+  media.src = item.type === "video" ? playableVideoUrl(item.url) : item.url;
   if (item.type === "video") {
     media.poster = item.previewUrl && item.previewUrl !== item.url ? item.previewUrl : "";
     media.controls = true;
@@ -2848,7 +2974,8 @@ function openMediaViewer(item, index, items = currentItems) {
     media.playsInline = true;
     if (item.audioUrl) {
       const audio = document.createElement("audio");
-      audio.src = item.audioUrl;
+      audio.addEventListener("error", () => retryVideoThroughProxy(audio, item.audioUrl));
+      audio.src = playableVideoUrl(item.audioUrl);
       audio.preload = "auto";
       audio.hidden = true;
       const syncAudio = () => {
@@ -2906,6 +3033,13 @@ function openMediaViewer(item, index, items = currentItems) {
   frame.append(media);
   elements.viewerStage.append(frame);
   elements.viewerCaption.textContent = viewerCaptionFor(item, index, items.length);
+  const expiresAt = linkExpiry(item.url);
+  elements.viewerExpiry.hidden = !expiresAt;
+  elements.viewerExpiry.textContent = !expiresAt
+    ? ""
+    : expiresAt <= Date.now()
+      ? "El enlace ya caducó: captura de nuevo"
+      : `El enlace caduca el ${new Date(expiresAt).toLocaleString("es-MX", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`;
   elements.viewer.hidden = false;
   elements.viewer.setAttribute("aria-hidden", "false");
   document.body.classList.add("viewer-open");
@@ -2985,6 +3119,9 @@ function configureDownloadLink(download, item, filename, options = {}) {
 
   download.addEventListener("click", (event) => {
     event.stopPropagation();
+    if (isStaticPagesMode || isLocalServerMode || !/\.m3u8?(?:$|[?#])/i.test(mediaUrl)) return;
+    event.preventDefault();
+    void downloadHls(mediaUrl, filename);
   });
 }
 
@@ -3423,10 +3560,6 @@ function updateGalleryControls() {
 
   elements.actionRow.hidden = !hasActionableOutput;
   elements.galleryToolbar.hidden = currentItems.length === 0;
-  if (elements.categoryControl) {
-    // populate will further decide based on variety of cats
-    elements.categoryControl.hidden = currentItems.length === 0;
-  }
   elements.galleryEmpty.hidden = currentItems.length === 0 || galleryViewItems.length > 0;
   elements.resultsCount.textContent = selected.length
     ? `${galleryViewItems.length} visibles · ${selected.length} seleccionados`
@@ -3454,7 +3587,6 @@ function updateGalleryControls() {
   elements.galleryStats.textContent = currentItems.length ? galleryStatsText() : "";
   updateGalleryModeButtons();
   updateFilterButtons();
-  populateCategorySelector();
 }
 
 function galleryGridMetrics(total) {
@@ -3476,8 +3608,23 @@ function spacer(height) {
   return node;
 }
 
+// Instagram rechaza algunos videos (historias) cuando los pide otro sitio; por el proxy sí llegan.
+const proxyOnlyVideos = new Set();
+
+function playableVideoUrl(url) {
+  return proxyOnlyVideos.has(url) ? `/api/download?url=${encodeURIComponent(url)}` : url;
+}
+
+function retryVideoThroughProxy(video, url) {
+  if (isStaticPagesMode || video.dataset.proxied || !/^https:/i.test(url) || /\.m3u8?(?:$|[?#])/i.test(url)) return false;
+  video.dataset.proxied = "true";
+  proxyOnlyVideos.add(url);
+  video.src = playableVideoUrl(url);
+  return true;
+}
+
 function mediaSourceForItem(item) {
-  return item.type === "video" ? item.url : item.previewUrl || item.url;
+  return item.type === "video" ? playableVideoUrl(item.url) : item.previewUrl || item.url;
 }
 
 function mediaPosterForItem(item) {
@@ -3679,6 +3826,7 @@ function createMediaCard(item, index) {
   }
 
   media.addEventListener("error", () => {
+    if (item.type === "video" && retryVideoThroughProxy(media, item.url)) return;
     const fallbackSrc = media.dataset.fallbackSrc || "";
     const failedSrc = media.currentSrc || media.src || media.dataset.src || mediaSourceForItem(item);
     if (failedSrc) failedGalleryMediaSources.add(failedSrc);
@@ -3916,6 +4064,7 @@ function renderGallery(items = currentItems) {
   galleryRenderVersion += 1;
   galleryWindowSignature = "";
   updateGalleryControls();
+  populateCategorySelector();
   scheduleGalleryWindowRender();
 }
 
@@ -4147,14 +4296,25 @@ function setupFileHandling() {
 setupFileHandling();
 setupCategoryRailDisclosure();
 
+async function readCapture() {
+  if (!isLocalServerMode) {
+    const { capture } = await sendExtensionMessage(EXTENSION_ID, { type: "instakeep:capture" }).catch(() => {
+      throw new Error("no encontré la extensión 0.3 o posterior. Instálala o actualízala desde Extensión.");
+    });
+    return capture || { ok: false };
+  }
+  const response = await fetch("/api/capture", { cache: "no-store" });
+  const capture = await response.json();
+  if (!response.ok) throw new Error(capture.error || `HTTP ${response.status}`);
+  return capture;
+}
+
 elements.loadCapture.addEventListener("click", async () => {
   if (needsLocalServer("Usar captura")) return;
 
   let capture;
   try {
-    const response = await fetch("/api/capture", { cache: "no-store" });
-    capture = await response.json();
-    if (!response.ok) throw new Error(capture.error || `HTTP ${response.status}`);
+    capture = await readCapture();
   } catch (error) {
     setMessage(`No pude leer la captura: ${error.message}`, true);
     return;
@@ -4260,9 +4420,7 @@ elements.downloadLarge.addEventListener("click", async () => {
     return;
   }
 
-  const hasDataUrls = zipItems.some((it) => String(it.url || "").startsWith("data:"));
-  if (isStaticPagesMode || hasDataUrls) {
-    // data: items (from screenshots) or Pages mode → client-side sequential download (works for data: and public http)
+  if (isStaticPagesMode) {
     await downloadStaticItems(zipItems);
     return;
   }
@@ -4281,44 +4439,31 @@ elements.downloadLarge.addEventListener("click", async () => {
   });
 
   try {
-    setMessage(
-      `Preparando ZIP con ${zipItems.length} elemento(s)${selectedCount ? " seleccionados" : " visibles"}, excluyendo resoluciones 540x...`,
-    );
-    const response = await fetch("/api/download-zip", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        items: zipItems.map((item, index) => {
-          const { width, height } = itemDimensions(item);
-          return {
-            url: item.url,
-            type: item.type,
-            filename: filenameFor(item, index),
-            width,
-            height,
-          };
-        }),
-      }),
+    setMessage(`Bajando ${zipItems.length} elemento(s)${selectedCount ? " seleccionados" : " visibles"}...`);
+    const files = zipItems.map((item, index) => ({ url: item.url, filename: filenameFor(item, index) }));
+    const stamp = new Date().toISOString().slice(0, 10);
+    const { downloaded, failures, parts } = await zipDownloads(files, {
+      fetchBlob: fetchDownloadBlob,
+      onProgress: (done, total) => setMessage(`Armando ZIP... ${done}/${total}`),
+      onPart(blob, part) {
+        const objectUrl = URL.createObjectURL(blob);
+        clickDownloadLink(objectUrl, `instakeep-${stamp}${part > 1 ? `-parte-${part}` : ""}.zip`);
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+      },
     });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok || !payload.ok) {
-      throw new Error(payload.error || `HTTP ${response.status}`);
-    }
-
-    const link = document.createElement("a");
-    link.href = `/api/download-zip?id=${encodeURIComponent(payload.id)}`;
-    link.download = "";
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setMessage(`Descargando ZIP con ${payload.count} elemento(s).`);
+    setMessage(
+      downloaded === 0
+        ? "Ningún archivo respondió. Los enlaces de la captura pueden haber vencido: vuelve a capturar."
+        : `ZIP listo con ${downloaded} elemento(s)${parts > 1 ? ` en ${parts} partes` : ""}.${failures.length ? ` ${failures.length} fallaron; la lista va dentro.` : ""}`,
+      downloaded === 0,
+    );
   } catch (error) {
     setMessage(`No pude preparar el ZIP: ${error.message}`, true);
   } finally {
     elements.parseSource.disabled = false;
     elements.clearAll.disabled = false;
     if (!isStaticPagesMode) elements.loadCapture.disabled = false;
-    renderGallery(currentItems);
+    updateGalleryControls();
   }
 });
 
@@ -4349,8 +4494,10 @@ elements.clearAll.addEventListener("click", () => {
   selectedItemKeys.clear();
   renderActiveGallery();
   setMessage("");
-  if (!isStaticPagesMode) {
+  if (isLocalServerMode) {
     fetch("/api/capture", { method: "DELETE" }).catch(() => {});
+  } else {
+    sendExtensionMessage(EXTENSION_ID, { type: "instakeep:clear-capture" }).catch(() => {});
   }
 });
 
@@ -4438,10 +4585,21 @@ if (isStaticPagesMode) {
   if (privacyStatus) privacyStatus.textContent = "Demo GitHub Pages";
   elements.downloadLarge.textContent = "Descargar directas >500";
   elements.loadCapture.disabled = true;
-  setMessage("Modo Pages: puedes pegar HTML/JSON/URLs, auditar dimensiones, mejorar calidad en navegador y descargar enlaces directos. Captura y ZIP con proxy requieren npm start o Netlify.", true);
+  setMessage("Modo Pages: puedes pegar HTML/JSON/URLs, auditar dimensiones, mejorar calidad en navegador y descargar enlaces directos. Captura y ZIP con proxy requieren npm start o la version publicada.", true);
 } else if (!isLocalServerMode) {
-  const privacyStatus = document.querySelector("#privacy-status");
-  if (privacyStatus) privacyStatus.textContent = "Netlify Cloud";
-  elements.loadCapture.textContent = "Usar captura cloud";
-  setMessage("Modo Netlify: captura desde la extension, proxy y ZIP usan Functions/Blobs. Evita subir contenido sensible si no quieres que pase por Netlify.");
+  setMessage("La captura pasa directo de la extensión (0.3 o posterior) a esta pestaña y el ZIP se arma aquí mismo.");
+}
+
+if (location.hash === "#captura") {
+  history.replaceState(null, "", location.pathname + location.search);
+  elements.loadCapture.click();
+}
+
+if (!isLocalServerMode && "serviceWorker" in navigator) {
+  // En la primera visita también cambia el controlador, pero ahí no hay nada que actualizar.
+  if (navigator.serviceWorker.controller) {
+    navigator.serviceWorker.addEventListener("controllerchange", () => { elements.appUpdate.hidden = false; });
+  }
+  elements.appUpdate.addEventListener("click", () => location.reload());
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
 }

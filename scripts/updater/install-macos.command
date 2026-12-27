@@ -2,7 +2,7 @@
 set -euo pipefail
 
 QUIET="${1:-}"
-BASE_URL="${INSTAKEEP_BASE_URL:-https://instakeep-troghx.netlify.app/extension}"
+BASE_URL="${INSTAKEEP_BASE_URL:-https://instakeep.troghx.workers.dev/extension}"
 BASE_URL="${BASE_URL%/}"
 INSTAKEEP_ROOT="${INSTAKEEP_ROOT:-$HOME/Library/Application Support/Instakeep}"
 EXTENSION_ROOT="$INSTAKEEP_ROOT/Extension"

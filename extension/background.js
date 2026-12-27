@@ -48,6 +48,16 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     return true;
   }
 
+  if (message?.type === "instakeep:capture") {
+    void chrome.storage.local.get("capture").then(({ capture }) => sendResponse({ ok: true, capture }));
+    return true;
+  }
+
+  if (message?.type === "instakeep:clear-capture") {
+    void chrome.storage.local.remove("capture").then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
   if (message?.type === "instakeep:reload") {
     sendResponse({ ok: true, reloading: true, version: chrome.runtime.getManifest().version });
     setTimeout(() => chrome.runtime.reload(), 50);
